@@ -23,6 +23,12 @@ The vCluster serves the DRA APIs (`deviceclasses`, `resourceclaims`, `resourcecl
 
 The vCluster schedules its own pods and writes `spec.nodeName` before the pod reaches the host. A host policy that assigns GPU pods to a batch scheduler and its queue still labels the pod, but the batch scheduler never places it. The pod skips that scheduler's queueing and quotas. The runbook names the clusters where this applies. GPU use there needs its own test and record.
 
+## The virtual scheduler cannot see other tenants' GPUs
+
+The vCluster's scheduler sees the host's nodes and their allocatable GPUs, but not the pods other tenants run there. It can place a GPU pod on a node whose GPUs are already in use. The host kubelet then rejects the pod at admission (`UnexpectedAdmissionError: Requested: 4, Available: 1`). No GPU time is spent, but a Deployment would keep making new pods. Before you create a GPU pod, list running pods in all namespaces with the bot's kubeconfig, sum their `nvidia.com/gpu` limits per node, and pin the pod with a `kubernetes.io/hostname` nodeSelector to a node with enough free GPUs and no extra taints. If none is free, wait; do not take a reserved node.
+
+Within one node, NVLink works without MNNVL. On a GB200 node, 4 GPUs in one pod had full peer access, NCCL used NVLS and P2P, and an all_reduce of 1 GiB reached a bus bandwidth of 629 GB/s.
+
 ## Host-side limits still apply
 
 Synced pods are host pods in the host namespace. The host's admission policies, image pull rules, taints, the GPU reaper and any quota on the host namespace all apply to them.
