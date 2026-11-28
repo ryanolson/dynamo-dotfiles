@@ -30,3 +30,23 @@ If any check fails, delete the clone inside and stop.
 3. On the host: no PV whose claim contains `-x-<task>-x-` remains, and the namespace's own cache PV is still `Bound`.
 
 Measured on both CSI-backed clusters: the clone bound in seconds, and a CPU pod listed the cache root in 8 s.
+
+## Use a model from the cache
+
+On the CSI-backed caches measured so far, the cache root is a Hugging Face hub cache: weights live under `hub/models--<org>--<name>/`. Mount the cache read only at `/model-cache` and set:
+
+- `HF_HUB_CACHE=/model-cache/hub`
+- `HF_HUB_OFFLINE=1`, so a missing model fails fast instead of downloading into a read-only volume
+
+Then name the model by its Hugging Face id, such as `--model Qwen/Qwen3-0.6B`. An NFS-backed cache may also hold plain directories; pass the path instead. List the cache before you plan a run. Each cluster has its own cache, so a model on one cluster is not on the others.
+
+## Add a model to the cache
+
+Never from inside the vCluster: its mount is read only, and it stays that way. Add a model from the host side, where the namespace's own cache PVC is writable:
+
+1. Check that it is missing: list `hub/models--<org>--<name>` through a read-only pod.
+2. Check its size against the free space. The cache is shared by every namespace on the cluster, so a very large model needs the owner's go.
+3. For a gated model, the Hugging Face token comes from the secret the `k8s-clusters` skill names. Never print it.
+4. Submit a CPU-only Job with `k8s-guard apply` in the bot's pre-made host namespace. It mounts that namespace's cache PVC read-write at `/model-cache` and runs `hf download <org>/<name>` with `HF_HUB_CACHE=/model-cache/hub`. Pin a revision with `--revision` when the run must be reproducible. The hub layout uses lock files, so a download running at the same time as someone else's is safe. Give the Job `activeDeadlineSeconds` and `ttlSecondsAfterFinished`.
+5. Check: a read-only pod inside the vCluster lists the new `hub/models--<org>--<name>/snapshots/<revision>`.
+6. Do not delete models you did not add. Removing a model you added needs the owner's go, because other teams may already use it.
