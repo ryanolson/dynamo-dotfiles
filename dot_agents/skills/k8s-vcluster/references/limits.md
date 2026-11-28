@@ -8,12 +8,12 @@ CRDs are not copied from the host. Inside, `get crd` lists nothing until somethi
 
 ## The host model cache is not a PVC inside
 
-The host's shared model cache PVC lives in the host namespace. A pod inside the vCluster cannot name it: vCluster syncs PVCs from the vCluster to the host, never the other way, and the PV is already bound to the host claim. Two ways work without changing the vCluster:
+The host's shared model cache PVC lives in the host namespace. A pod inside the vCluster cannot name it: vCluster syncs PVCs from the vCluster to the host, never the other way, and the host PV is already bound to the host claim. Never copy the weights into new storage. Which way works depends on the host PV:
 
-- **The cache is NFS on the host** (its PV has `spec.nfs`): mount the same export in the pod as an inline `nfs` volume with `readOnly: true`. Read the server and path from the host PV with the bot's kubeconfig. No copy and no new storage.
-- **The cache is a CSI volume** (`spec.csi`, such as a managed Lustre service): an inline volume is not possible. Create a PVC in the task's namespace with the storage class from the profile, seed it from Hugging Face with a CPU pod, and let the namespace delete take it. A 1.5 GB model took 9 seconds to download.
+- **NFS** (its PV has `spec.nfs`): mount the same export in the pod as an inline `nfs` volume with `readOnly: true`. This needs no vCluster setting.
+- **CSI**, such as a managed Lustre service: clone the host PV inside the vCluster. This needs `sync.toHost.persistentVolumes` on that vCluster, which the runbook's table records. `references/shared-cache.md` has the steps, the safety check and the teardown.
 
-Never mount the cache read-write from inside, and never create a host PV for it.
+Never mount the cache read-write from inside.
 
 ## No MNNVL
 
