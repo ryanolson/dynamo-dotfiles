@@ -42,7 +42,9 @@ Secrets stay in the secret store. The guard reads `op://Fleet/NGC WCIE API Token
    ```
 
    Read restarts and OOMs through the Thanos MCP server (`thanos-mcp`), especially `kube_pod_container_status_last_terminated_reason`.
-7. Tear down with `bb k8s nvcf release <nvcf_id>`. The plugin calls `wcie-nvcf-guard down` to undeploy gracefully, confirm `INACTIVE`, close the draft MR, and delete the `qa/...` branch. If NGC returns 403, do not improvise a production-path workaround: the plugin raises a flag with the IDs so a WCIE teammate can undeploy it.
+7. Tear down with `bb k8s nvcf release <nvcf_id>`. The plugin calls `wcie-nvcf-guard down` to undeploy gracefully, confirm `INACTIVE`, close the draft MR, and delete the `qa/...` branch.
+   - **Expected 403 on personal keys:** Because `launch_nvcf_test` deploys under the CI-owned `INTERNAL_NVCF_SERVICE_KEY`, a personal `NGC WCIE API Token` gets HTTP 403 (`undeploy_forbidden`) on direct `ngc cf function deploy remove`. The plugin keeps GPUs charged and raises `nvcf_undeploy_forbidden`.
+   - **Self-service 0/0 teardown (verified):** Push a commit to the same draft MR branch setting `min_instances: 0` and `max_instances: 0` in `nvidia/<name>/nvcf-conf.yaml`, and play `launch_nvcf_test`. Once that job reports `INACTIVE`, the plugin's next 1-minute reconcile tick automatically confirms `INACTIVE`, closes the draft MR, deletes the `qa/...` branch, and transitions the row to `released`. If `0/0` fails too, give the function and version IDs from the flag to a WCIE teammate to undeploy.
 
 ## Guard commands
 

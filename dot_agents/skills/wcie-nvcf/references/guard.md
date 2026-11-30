@@ -33,7 +33,7 @@ NVCF safety rules:
 
 1. Inspect first. If the function has a name and it does not start `qa-`, refuse with `not_qa_function`. This protects production `internal-*` functions.
 2. If the version is not already `INACTIVE` or `NOT_FOUND`, run `ngc cf function deploy remove <fn>:<ver> --graceful --org <org> --team <team>` with a 90-second timeout.
-3. A 403/Forbidden/Unauthorized answer refuses with `undeploy_forbidden` and includes the function and version IDs for the BB plugin flag. Do not retry destructively.
+3. A 403/Forbidden/Unauthorized answer refuses with `undeploy_forbidden` and includes the function and version IDs for the BB plugin flag. This is expected when `launch_nvcf_test` deployed under the CI-owned key: either push `min_instances: 0` / `max_instances: 0` to the draft MR branch and play `launch_nvcf_test` (the next reconcile tick then sees `INACTIVE`, closes the MR, deletes the `qa/...` branch, and frees the lease), or ask a WCIE teammate to undeploy it.
 4. Other CLI failures fall back to `DELETE {NVCF}/deployments/functions/{fn}/versions/{ver}?graceful=true`. HTTP 403 is the same refusal; HTTP 404 means already undeployed.
 5. Inspect again. NVCF teardown is complete only when status is `INACTIVE` or `NOT_FOUND`; while it drains, `complete` remains false so the plugin retries on a later tick.
 
