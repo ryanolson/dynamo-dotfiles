@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Guarded WCIE/NVCF QA deployment operations. Secrets never go on argv or into output."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_ORG = "1029856856099100"
+DEFAULT_TEAM = "wcie-dev"
+DEFAULT_GITLAB_HOST = "gitlab-master.nvidia.com"
+DEFAULT_GITLAB_PROJECT = "593813"
+NGC_SECRET_REF = "op://Fleet/NGC WCIE API Token/credential"
+GITLAB_SECRET_REF = "op://Fleet/NV Gitlab PAT/credential"
+NVCF_API_BASE = "https://api.nvcf.nvidia.com/v2/nvcf"
+GITLAB_API_BASE = f"https://{DEFAULT_GITLAB_HOST}/api/v4"
+
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+PROJECT_RE = re.compile(r"^[A-Za-z0-9._/%-]{1,200}$")
+
+
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        emit({"error": message, "code": "invalid_input"})
+        raise SystemExit(1)
+
+
+class GuardError(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def emit(obj):
+    print(json.dumps(obj, sort_keys=True, separators=(",", ":")))
+
+
+def setting(name, default):
+    return os.environ.get(name, default)
+
+
+def resolve_cmd(env_var, default_name):
+    configured = os.environ.get(env_var)
+    if configured:
+        return configured
+    found = shutil.which(default_name)
+    if found:
+        return found
+    local = os.path.expanduser(f"~/.local/bin/{default_name}")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return local
+    return default_name
+
+
+def nvcf_base():
+    return setting("WCIE_NVCF_API_BASE", NVCF_API_BASE).rstrip("/")
+
+
+def gitlab_base():
+    return setting("WCIE_GITLAB_API_BASE", GITLAB_API_BASE).rstrip("/")
+
+
+def secret(ref):
+    """Read a secret through fleet, then op. The value never enters an error or argv of ngc."""
+    fleet = resolve_cmd("WCIE_FLEET_CMD", "fleet")
+    try:
+        got = subprocess.run([fleet, "secret", "get", ref], capture_output=True, text=True, timeout=20)
+        if got.returncode == 0 and got.stdout.strip():
+            return got.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    op = shutil.which("op")
+    if op:
+        try:
+            got = subprocess.run([op, "read", ref], capture_output=True, text=True, timeout=20)
+            if got.returncode == 0 and got.stdout.strip():
+                return got.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    raise GuardError("Required secret is unavailable", "secret_unavailable")
+
+
+def require_uuid(value, field):
+    if value is not None and not UUID_RE.fullmatch(value):
+        raise GuardError(f"Invalid {field}", "invalid_input")
+    return value
+
+
+def require_name(value, field):
+    if not NAME_RE.fullmatch(value or ""):
+        raise GuardError(f"Invalid {field}", "invalid_input")
+    return value
+
+
+def require_project(value):
+    if not PROJECT_RE.fullmatch(value or ""):
+        raise GuardError("Invalid gitlab_project", "invalid_input")
+    return value
+
+
+def http_json(method, url, token=None, token_header="Authorization", body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token is not None:
+        headers[token_header] = f"Bearer {token}" if token_header == "Authorization" else token
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as reply:
+            raw = reply.read().decode()
+            return reply.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode(errors="replace")
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            parsed = {}
+        return e.code, parsed
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise GuardError(f"API request failed: {e.__class__.__name__}", "api_error")
+
+
+def active_instance_count(deployment):
+    total = 0
+    specs = deployment.get("deploymentSpecifications") or []
+    if isinstance(specs, dict):
+        specs = [specs]
+    for spec in specs if isinstance(specs, list) else []:
+        if not isinstance(spec, dict):
+            continue
+        for key in ("activeInstances", "activeInstanceCount", "instanceCount"):
+            if isinstance(spec.get(key), int):
+                total += spec[key]
+                break
+    for key in ("activeInstances", "activeInstanceCount"):
+        if isinstance(deployment.get(key), int):
+            total = max(total, deployment[key])
+    sis = deployment.get("sisRequestStatus")
+    if isinstance(sis, dict):
+        for key in ("activeInstances", "activeInstanceCount"):
+            if isinstance(sis.get(key), int):
+                total = max(total, sis[key])
+    return total
+
+
+def nvcf_inspect(key, function_id, version_id):
+    base = nvcf_base()
+    url = f"{base}/functions/{function_id}/versions/{version_id}"
+    code, body = http_json("GET", url, key)
+    if code == 404:
+        return {"name": None, "status": "NOT_FOUND", "deployment_status": "NOT_FOUND", "active_instances": 0}
+    if code != 200 or not isinstance(body, dict):
+        raise GuardError("NVCF function inspection failed", "api_error")
+    function = body.get("function") if isinstance(body.get("function"), dict) else body
+    name = function.get("name") or body.get("name")
+    status = function.get("status") or body.get("status")
+    if isinstance(function.get("activeInstances"), list):
+        active_instances = len(function["activeInstances"])
+    else:
+        active_instances = active_instance_count(function)
+    return {"name": name, "status": status, "deployment_status": status,
+            "active_instances": active_instances}
+
+
+def project_path(project):
+    return urllib.parse.quote(require_project(project), safe="")
+
+
+def mr_inspect(token, project, mr_iid):
+    url = f"{gitlab_base()}/projects/{project_path(project)}/merge_requests/{mr_iid}"
+    code, body = http_json("GET", url, token, token_header="PRIVATE-TOKEN")
+    if code == 404:
+        return {"mr_state": "not_found", "mr_draft": None, "mr_branch": None}
+    if code != 200 or not isinstance(body, dict):
+        raise GuardError("GitLab merge request inspection failed", "api_error")
+    return {"mr_state": body.get("state"), "mr_draft": bool(body.get("draft") or body.get("work_in_progress")),
+            "mr_branch": body.get("source_branch")}
+
+
+def validate_common(args):
+    require_name(args.org, "org")
+    require_name(args.team, "team")
+    if getattr(args, "function_id", None) is not None:
+        require_uuid(args.function_id, "function_id")
+    if getattr(args, "version_id", None) is not None:
+        require_uuid(args.version_id, "version_id")
+    if getattr(args, "gitlab_project", None) is not None:
+        require_project(args.gitlab_project)
+    if getattr(args, "mr_iid", None) is not None and args.mr_iid <= 0:
+        raise GuardError("Invalid mr_iid", "invalid_input")
+    if bool(getattr(args, "function_id", None)) != bool(getattr(args, "version_id", None)):
+        raise GuardError("--function-id and --version-id must be given together", "invalid_input")
+
+
+def cmd_probe(_args):
+    secret(NGC_SECRET_REF)
+    secret(GITLAB_SECRET_REF)
+    ngc = resolve_cmd("WCIE_NGC_CMD", "ngc")
+    version = subprocess.run([ngc, "--version"], capture_output=True, text=True, timeout=20)
+    if version.returncode != 0:
+        raise GuardError("ngc CLI is unavailable", "ngc_unavailable")
+    bb = resolve_cmd("WCIE_BB_CMD", "bb")
+    check = subprocess.run([bb, "k8s", "nvcf", "list", "--json"], capture_output=True, text=True, timeout=30)
+    if check.returncode != 0:
+        check = subprocess.run([bb, "k8s", "leases", "--json"], capture_output=True, text=True, timeout=30)
+    if check.returncode != 0:
+        raise GuardError("bb NVCF lease check is unavailable", "bb_unavailable")
+    lines = (version.stdout or version.stderr).strip().splitlines()
+    return {"ok": True, "ngc_version": lines[0] if lines else "unknown", "secrets_ok": True}
+
+
+def cmd_inspect(args):
+    validate_common(args)
+    out = {"ok": True, "function_id": args.function_id, "version_id": args.version_id, "name": None,
+           "status": None, "deployment_status": None, "active_instances": 0, "mr_iid": args.mr_iid,
+           "mr_state": None, "mr_draft": None}
+    if args.function_id:
+        out.update(nvcf_inspect(secret(NGC_SECRET_REF), args.function_id, args.version_id))
+    if args.mr_iid is not None:
+        mr = mr_inspect(secret(GITLAB_SECRET_REF), args.gitlab_project, args.mr_iid)
+        mr.pop("mr_branch", None)
+        out.update(mr)
+    return out
+
+
+def forbidden(text):
+    text = text.lower()
+    return "403" in text or "forbidden" in text or "unauthorized" in text or "not authorized" in text
+
+
+def undeploy(args, key):
+    info = nvcf_inspect(key, args.function_id, args.version_id)
+    if info.get("status") in ("INACTIVE", "NOT_FOUND"):
+        return info
+    name = info.get("name")
+    if not name or not str(name).startswith("qa-"):
+        raise GuardError(f"Refusing to undeploy non-QA function {name!r}", "not_qa_function")
+    ngc = resolve_cmd("WCIE_NGC_CMD", "ngc")
+    env = dict(os.environ)
+    env["NGC_CLI_API_KEY"] = key
+    failed_text = ""
+    try:
+        ran = subprocess.run([ngc, "cf", "function", "deploy", "remove", f"{args.function_id}:{args.version_id}",
+                              "--graceful", "--org", args.org, "--team", args.team],
+                             capture_output=True, text=True, timeout=90, env=env)
+        failed_text = f"{ran.stdout}\n{ran.stderr}"
+        rc = ran.returncode
+    except (OSError, subprocess.TimeoutExpired):
+        rc = 1
+    if rc == 0:
+        return nvcf_inspect(key, args.function_id, args.version_id)
+    if forbidden(failed_text):
+        raise GuardError(
+            f"NVCF undeploy forbidden for function {args.function_id} version {args.version_id}; flag for a WCIE teammate",
+            "undeploy_forbidden")
+    base = nvcf_base()
+    url = f"{base}/deployments/functions/{args.function_id}/versions/{args.version_id}?graceful=true"
+    code, _body = http_json("DELETE", url, key)
+    if code == 403:
+        raise GuardError(
+            f"NVCF undeploy forbidden for function {args.function_id} version {args.version_id}; flag for a WCIE teammate",
+            "undeploy_forbidden")
+    if code == 404 or 200 <= code < 300:
+        return nvcf_inspect(key, args.function_id, args.version_id)
+    raise GuardError("NVCF undeploy failed", "undeploy_failed")
+
+
+def close_mr(args, token):
+    mr = mr_inspect(token, args.gitlab_project, args.mr_iid)
+    if mr["mr_state"] == "opened" and not args.no_close_mr:
+        if not mr["mr_draft"]:
+            raise GuardError(f"Refusing to close non-draft MR !{args.mr_iid}", "mr_not_draft")
+        url = f"{gitlab_base()}/projects/{project_path(args.gitlab_project)}/merge_requests/{args.mr_iid}"
+        code, body = http_json("PUT", url, token, token_header="PRIVATE-TOKEN", body={"state_event": "close"})
+        if code not in (200, 201):
+            raise GuardError("GitLab merge request close failed", "mr_close_failed")
+        if isinstance(body, dict) and body.get("state"):
+            mr["mr_state"] = body["state"]
+        else:
+            mr = mr_inspect(token, args.gitlab_project, args.mr_iid)
+    branch = args.branch
+    if branch and branch.startswith("qa/") and mr["mr_state"] == "closed":
+        encoded = urllib.parse.quote(branch, safe="")
+        url = f"{gitlab_base()}/projects/{project_path(args.gitlab_project)}/repository/branches/{encoded}"
+        try:
+            http_json("DELETE", url, token, token_header="PRIVATE-TOKEN")
+        except GuardError:
+            pass
+    return mr
+
+
+def cmd_down(args):
+    validate_common(args)
+    if not args.function_id and args.mr_iid is None:
+        raise GuardError("down needs --function-id with --version-id, or --mr-iid", "invalid_input")
+    status = None
+    if args.function_id:
+        status = undeploy(args, secret(NGC_SECRET_REF)).get("status")
+    mr_state = None
+    if args.mr_iid is not None:
+        mr_state = close_mr(args, secret(GITLAB_SECRET_REF))["mr_state"]
+    nvcf_done = args.function_id is None or status in ("INACTIVE", "NOT_FOUND")
+    mr_done = args.mr_iid is None or args.no_close_mr or mr_state in ("closed", "merged", "not_found")
+    return {"ok": True, "complete": bool(nvcf_done and mr_done), "function_id": args.function_id,
+            "version_id": args.version_id, "status": status, "mr_iid": args.mr_iid, "mr_state": mr_state}
+
+
+def cmd_ledger_append(args):
+    record = {"at": datetime.now(timezone.utc).isoformat(), "action": args.action,
+              "deployment_id": args.deployment_id, "cluster": args.cluster,
+              "name": args.name, "gpus": args.gpus, "function_id": args.function_id,
+              "version_id": args.version_id, "mr_iid": args.mr_iid}
+    root = os.environ.get("BB_THREAD_STORAGE")
+    if root:
+        path = Path(root) / "nvcf-ledger.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(json.dumps(record, sort_keys=True) + "\n")
+    return record
+
+
+def parser():
+    p = JsonArgumentParser(description="Guarded WCIE/NVCF QA deployment helper")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def common(x):
+        x.add_argument("--org", default=DEFAULT_ORG)
+        x.add_argument("--team", default=DEFAULT_TEAM)
+        x.add_argument("--function-id")
+        x.add_argument("--version-id")
+        x.add_argument("--mr-iid", type=int)
+        x.add_argument("--gitlab-project", default=DEFAULT_GITLAB_PROJECT)
+
+    sub.add_parser("probe")
+    common(sub.add_parser("inspect"))
+    down = sub.add_parser("down")
+    common(down)
+    down.add_argument("--branch")
+    down.add_argument("--no-close-mr", action="store_true")
+    ledger = sub.add_parser("ledger-append")
+    ledger.add_argument("--action", choices=("up", "down"), required=True)
+    ledger.add_argument("--deployment-id", required=True)
+    ledger.add_argument("--cluster", required=True)
+    ledger.add_argument("--name", required=True)
+    ledger.add_argument("--gpus", type=int, required=True)
+    ledger.add_argument("--function-id")
+    ledger.add_argument("--version-id")
+    ledger.add_argument("--mr-iid", type=int)
+    return p
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        if args.command == "probe":
+            out = cmd_probe(args)
+        elif args.command == "inspect":
+            out = cmd_inspect(args)
+        elif args.command == "down":
+            out = cmd_down(args)
+        else:
+            out = cmd_ledger_append(args)
+        out = {"ok": True, **out} if "ok" not in out else out
+        emit(out)
+        return 0
+    except GuardError as e:
+        emit({"error": str(e), "code": e.code})
+        return 1
+    except Exception as e:
+        emit({"error": f"Unexpected guard failure ({e.__class__.__name__})", "code": "internal_error"})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

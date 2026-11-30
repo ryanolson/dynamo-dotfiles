@@ -27,3 +27,4 @@ agent_skills:
   - simple-english
   - slurm
   - strict-review
+  - wcie-nvcf

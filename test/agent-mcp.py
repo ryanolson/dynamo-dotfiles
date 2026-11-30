@@ -8,6 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / 'run_after_agent-mcp.sh.tmpl'
 ONE = [{'name': 'linear', 'command': 'linear-mcp', 'tools': ['claude', 'codex']}]
+HTTP = {'name': 'loki-mcp', 'url': 'https://loki.example.test/mcp', 'tools': ['claude', 'codex']}
 
 
 class AgentMcp(unittest.TestCase):
@@ -27,8 +28,8 @@ class AgentMcp(unittest.TestCase):
         path.write_text('#!/bin/bash\necho "$(basename "$0") $*" >> "{log}"\n'
                         '[[ -n "{fail}" && "$*" == *"{fail}"* ]] && exit 1\n'
                         'case "$1 $2" in\n'
-                        '  "mcp add") touch "{root}/registered-$(basename "$0")-$3"; [[ "$3" == --* ]] && '
-                        'touch "{root}/registered-$(basename "$0")-$5" ;;\n'
+                        '  "mcp add") name="$3"; [[ "$3" == --* ]] && name="$5"; '
+                        '[[ "$5" == "--transport" ]] && name="$7"; touch "{root}/registered-$(basename "$0")-$name" ;;\n'
                         '  "mcp get") [[ -e "{root}/registered-$(basename "$0")-$3" ]] || exit 1 ;;\n'
                         'esac\nexit 0\n'.format(log=self.log, fail=fail_on, root=self.root))
         path.chmod(0o755)
@@ -70,6 +71,22 @@ class AgentMcp(unittest.TestCase):
         self.tool('claude')
         (self.root / 'registered-claude-linear').touch()
         self.run_script()
+        self.assertEqual(self.add_commands('claude'), [])
+
+    def test_http_servers_register_with_each_tools_http_form(self):
+        self.tool('claude')
+        self.tool('codex')
+        self.run_script([HTTP])
+        url = HTTP['url']
+        self.assertEqual(self.add_commands('claude'),
+                         [f'claude mcp add --scope user --transport http loki-mcp {url}'])
+        self.assertEqual(self.add_commands('codex'), [f'codex mcp add loki-mcp --url {url}'])
+        self.assertTrue(self.stamp().exists())
+
+    def test_an_http_server_the_tool_already_has_is_left_alone(self):
+        self.tool('claude')
+        (self.root / 'registered-claude-loki-mcp').touch()
+        self.run_script([HTTP])
         self.assertEqual(self.add_commands('claude'), [])
 
     def test_missing_tool_is_skipped(self):

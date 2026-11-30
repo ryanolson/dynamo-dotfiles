@@ -84,7 +84,7 @@ install_macos_packages() {
         1password-cli
         just watchexec hyperfine tokei kondo uv
         step socat
-        kubectl
+        kubectl helm
         protobuf
         jq tree htop wget
         rclone age zstd git-lfs
@@ -344,6 +344,97 @@ install_pixi_tools() {
     return "$failed"
 }
 
+# Helm, pinned so every machine renders the same chart behavior.
+install_helm() {
+    local HELM_VERSION="3.22.1"
+    local target_bin="${ARCH_ROOT:+$BIN_DIR}"
+    target_bin="${target_bin:-$HOME/.local/bin}"
+    mkdir -p "$target_bin"
+    if [[ -x "$target_bin/helm" ]] && "$target_bin/helm" version --short 2>/dev/null | grep -q "^v${HELM_VERSION}"; then
+        log "✓ helm $HELM_VERSION already installed"
+        return 0
+    fi
+    local sha
+    case "$ARCH_ALT" in
+        arm64) sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d" ;;
+        amd64) sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea" ;;
+    esac
+    local tmp; tmp="$(mktemp -d)"
+    local archive="$tmp/helm.tar.gz"
+    log "Installing helm $HELM_VERSION..."
+    if ! curl -fsSL "https://get.helm.sh/helm-v${HELM_VERSION}-linux-${ARCH_ALT}.tar.gz" -o "$archive"; then
+        rm -rf "$tmp"; warn "helm download failed"; return 1
+    fi
+    if ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c - >/dev/null; then
+        rm -rf "$tmp"; warn "helm checksum mismatch"; return 1
+    fi
+    tar -xzf "$archive" -C "$tmp" && install -m 0755 "$tmp/linux-${ARCH_ALT}/helm" "$target_bin/helm"
+    local rc=$?
+    rm -rf "$tmp"
+    [[ $rc -eq 0 ]] && success "✓ helm $HELM_VERSION installed" || warn "Failed to install helm"
+    return "$rc"
+}
+
+# NGC CLI, pinned. The zip ships runtime files beside the binary, so keep the
+# extracted ngc-cli directory intact and link only its launcher.
+install_ngc_cli() {
+    local NGC_CLI_VERSION="5.1.10"
+    local install_root target_link zip_name sha
+    if [[ -n "$ARCH_ROOT" ]]; then
+        install_root="$ARCH_ROOT/share/ngc-cli"
+        target_link="$BIN_DIR/ngc"
+    else
+        install_root="$HOME/.local/share/ngc-cli"
+        target_link="$HOME/.local/bin/ngc"
+    fi
+    mkdir -p "$(dirname "$target_link")" "$install_root"
+    if [[ -x "$target_link" ]] && "$target_link" --version 2>/dev/null | grep -q "NGC CLI ${NGC_CLI_VERSION}"; then
+        log "✓ NGC CLI $NGC_CLI_VERSION already installed"
+        return 0
+    fi
+    case "$ARCH_ALT" in
+        arm64) zip_name="ngccli_arm64.zip"; sha="27fc4c6f01253f37e1cf6ea3c6383c6d2d25e8a5091269171253c14c26af2b0b" ;;
+        amd64) zip_name="ngccli_linux.zip"; sha="0d0760ce6e26bd11afa1d8fe7265acf0c4eb9ea557ce37f0163be731f0eef1ad" ;;
+    esac
+    local tmp; tmp="$(mktemp -d)"
+    local archive="$tmp/$zip_name" staging="$tmp/extract"
+    mkdir -p "$staging"
+    log "Installing NGC CLI $NGC_CLI_VERSION..."
+    local url="https://api.ngc.nvidia.com/v2/resources/nvidia/ngc-apps/ngc_cli/versions/${NGC_CLI_VERSION}/files/${zip_name}"
+    if ! curl -fsSL "$url" -o "$archive"; then
+        rm -rf "$tmp"; warn "NGC CLI download failed"; return 1
+    fi
+    if ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c - >/dev/null; then
+        rm -rf "$tmp"; warn "NGC CLI checksum mismatch"; return 1
+    fi
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$archive" -d "$staging"
+    else
+        python3 - "$archive" "$staging" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    z.extractall(sys.argv[2])
+PYZIP
+    fi
+    if [[ ! -d "$staging/ngc-cli" ]]; then
+        rm -rf "$tmp"; warn "NGC CLI archive did not contain ngc-cli/"; return 1
+    fi
+    rm -rf "$install_root/ngc-cli.tmp"
+    mv "$staging/ngc-cli" "$install_root/ngc-cli.tmp" \
+        && chmod +x "$install_root/ngc-cli.tmp/ngc" \
+        && rm -rf "$install_root/ngc-cli" \
+        && mv "$install_root/ngc-cli.tmp" "$install_root/ngc-cli" \
+        && ln -sfn "$install_root/ngc-cli/ngc" "$target_link" \
+        && [[ -x "$install_root/ngc-cli/ngc" ]]
+    local rc=$?
+    if [[ $rc -ne 0 ]]; then
+        rm -rf "$install_root/ngc-cli.tmp"
+    fi
+    rm -rf "$tmp"
+    [[ $rc -eq 0 ]] && success "✓ NGC CLI $NGC_CLI_VERSION installed" || warn "Failed to install NGC CLI"
+    return "$rc"
+}
+
 # Linux path WITH sudo (class sudo)
 install_linux_sudo() {
     log "📦 Installing packages on Linux (sudo)..."
@@ -364,6 +455,8 @@ install_linux_sudo() {
     local status=0
     install_pixi_tools || status=1
     install_curl_tools
+    install_helm || warn "helm unavailable"
+    install_ngc_cli || warn "NGC CLI unavailable"
 
     # kubectl
     if ! command -v kubectl &> /dev/null; then
@@ -412,6 +505,8 @@ install_linux_nosudo() {
     # often on PATH on the aarch64 node.
     local status=0
     install_pixi_tools || status=1
+    install_helm || warn "helm unavailable"
+    install_ngc_cli || warn "NGC CLI unavailable"
     install_claude     # native installer; per-arch (launcher in ~/.local/bin, store in ~/.claude)
     install_codex      # npm -g under the arch-namespaced NPM prefix
     if [[ $status -ne 0 ]]; then

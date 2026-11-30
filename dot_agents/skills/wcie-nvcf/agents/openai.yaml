@@ -1,0 +1,4 @@
+interface:
+  display_name: "WCIE NVCF"
+  short_description: "Run a guarded WCIE/NVCF GB300 QA deployment lifecycle."
+  default_prompt: "Use $wcie-nvcf to operate a guarded WCIE/NVCF GB300 QA deployment."

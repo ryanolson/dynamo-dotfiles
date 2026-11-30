@@ -61,6 +61,12 @@ agent_mcp_servers:
   - name: "linear"
     command: "linear-mcp"
     tools: ["claude", "codex"]
+  - name: "loki-mcp"
+    url: "https://loki-mcp-prod.sc2-paas.nvidia.com/mcp"
+    tools: ["claude", "codex"]
+  - name: "thanos-mcp"
+    url: "https://thanos-mcp-prod.sc2-paas.nvidia.com/mcp"
+    tools: ["claude", "codex"]
 
 tools:
   # Core development tools that everyone should have
