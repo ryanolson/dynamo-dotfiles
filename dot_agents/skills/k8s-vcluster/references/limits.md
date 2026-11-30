@@ -24,7 +24,7 @@ The stock vCluster pro image does not sync DeviceClasses, ResourceClaims, Resour
 - A pod names that template in `spec.resourceClaims` and lists the claim in `resources.claims`. The host generates the claim; its name shows in the pod's `status.resourceClaimStatuses`.
 - Pods on different nodes that share one ComputeDomain get MNNVL when the nodes share an `nvidia.com/gpu.clique` label value. Check it in NCCL's log: `MNNVL 1` and `via P2P/MNNVL`.
 
-The vCluster's own scheduler cannot place a pod with a claim: the vCluster has no ResourceSlices, so the pod stays Pending inside, never reaches the host and spends no GPU time. Claims work only where the vCluster runs with the virtual scheduler off, so the host scheduler places pods and allocates claims. The runbook's table says which standing vClusters run that way.
+The vCluster's own scheduler cannot place a pod with a claim: the vCluster has no ResourceSlices, so the pod stays Pending inside, never reaches the host and spends no GPU time. Claims work only where the vCluster runs with the virtual scheduler off, so the host scheduler places pods and allocates claims. The runbook's table says which standing vClusters run that way. Where a host policy sends GPU pods to a batch scheduler, that scheduler now places them, under its queue and quotas; one such scheduler (KAI) placed pods with claims correctly.
 
 Delete the task's namespace at the end; the host ComputeDomain, channel template and claims go with it. Check on the host that none is left in the vCluster's host namespace.
 
