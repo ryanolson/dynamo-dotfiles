@@ -51,7 +51,7 @@ A DynamoGraphDeployment runs inside a vCluster that has the Dynamo platform in `
 
 1. `vk create namespace <task>`, named for the task.
 2. Model weights: see `references/limits.md`, "The host model cache is not a PVC inside". Put the volume in the DGD's pod template, read only.
-3. For a GPU worker, pick a node with enough free GPUs first and pin it (`references/limits.md`, "The virtual scheduler cannot see other tenants' GPUs"). Then `vk -n <task> apply -f dgd.yaml`. The operator creates a Deployment and Service per component; the pods sync to the host as `<pod>-x-<task>-x-<vCluster name>`.
+3. For a GPU worker on a vCluster that runs its own scheduler, pick a node with enough free GPUs first and pin it (`references/limits.md`, "The virtual scheduler cannot see other tenants' GPUs"). Then `vk -n <task> apply -f dgd.yaml`. The operator creates a Deployment and Service per component; the pods sync to the host as `<pod>-x-<task>-x-<vCluster name>`.
 4. Query the frontend with `vk -n <task> port-forward svc/<dgd>-frontend :8000`.
 5. Tear down with `vk delete namespace <task> --wait=true`. If the task cloned the cache PV, also `vk delete pv <clone>`: a PV is cluster-scoped, so the namespace delete leaves it. Then, with the bot's kubeconfig, check the host: no pod, PVC or PV whose name or claim contains `-x-<task>-x-` remains, and no pod in the host namespace requests a GPU.
 
@@ -68,4 +68,4 @@ A frontend-only DGD, with no GPU, is the check that the operator works: it reach
 
 ## What is not there
 
-`references/limits.md` lists what a standing vCluster does not provide today, and the workarounds: the host's Dynamo operator (install one inside), the host's model cache PVC (mount NFS inline, or seed a PVC), MNNVL device classes (none on the stock image), and batch scheduler queues. Read it before planning a workload.
+`references/limits.md` lists what a standing vCluster does not provide today, and the workarounds: the host's Dynamo operator (install one inside), the host's model cache PVC (mount NFS inline, or seed a PVC), MNNVL (the fork image and the host scheduler), and batch scheduler queues. Read it before planning a workload.
