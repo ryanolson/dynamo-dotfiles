@@ -5,9 +5,12 @@
 # directly; preserve these links until supported launch paths are tested.
 # Instruction files use the same shared deployment tree.
 #
-# This is a run_onchange_ script templated from .chezmoidata/agent_skills.yaml:
-# roster changes rerun the linker on the next applicable apply. Editing a skill's
-# content needs an apply but no relink.
+# This is a run_after_ script templated from .chezmoidata/agent_skills.yaml. It
+# runs on every apply, so a link that went missing comes back on the next apply.
+# It was run_onchange_, which chezmoi skips for any roster it has run before: an
+# apply from a branch with an older roster pruned sgc-thread, and returning to
+# main did not relink it until the roster changed again (spark-p and spark-d,
+# 2026-11-30). Linking is idempotent and cheap.
 set -euo pipefail
 
 AGENTS_ROOT="${HOME}/.agents"

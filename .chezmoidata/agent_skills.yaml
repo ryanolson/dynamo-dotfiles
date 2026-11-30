@@ -1,9 +1,8 @@
 # Skills linked into every agent home (~/.claude/skills and ~/.codex/skills).
 #
 # Source of truth is dot_agents/skills/<name>/. This list is the roster: the
-# linker script (run_onchange_after_link-agent-scaffold.sh.tmpl) is templated
-# from it, so adding or removing a name re-runs the linker on the next
-# `chezmoi apply`. Editing a skill's *content* needs no relink -- the agent
+# linker script (run_after_link-agent-scaffold.sh.tmpl) is templated from it and
+# runs on every `chezmoi apply`, which also restores a missing link. Editing a skill's *content* needs no relink -- the agent
 # homes hold symlinks into the live directory.
 #
 # Adding a skill:

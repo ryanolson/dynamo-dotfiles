@@ -123,7 +123,7 @@ One set of instructions and skills, used by both Claude Code and Codex.
               .../scripts/, references/, LICENSE
 ```
 
-The scaffold uses `run_onchange_after_link-agent-scaffold.sh.tmpl` to link instructions and rostered skills into both agent homes. Codex also discovers user skills directly under `~/.agents/skills`:
+The scaffold uses `run_after_link-agent-scaffold.sh.tmpl` to link instructions and rostered skills into both agent homes on every apply, so a missing link comes back on the next apply. Codex also discovers user skills directly under `~/.agents/skills`:
 
 | Link | Target |
 |---|---|
