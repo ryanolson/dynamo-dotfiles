@@ -1,3 +1,6 @@
 # Python bytecode from running scripts or tests in place.
 __pycache__/
 *.pyc
+
+# Per-machine agent settings left by agent sessions in this checkout.
+.claude/
