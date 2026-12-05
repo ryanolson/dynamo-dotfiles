@@ -91,7 +91,7 @@ FLEET_TIMEOUT = 30
 SECRETS = {
     'hf': {'ref': 'op://Fleet/HuggingFace/credential', 'name': 'hf-token-secret', 'key': 'HF_TOKEN'},
     # The pull-only key Ryan makes; never the push-capable PAT, which is a separate secret.
-    'ngc': {'ref': 'op://Fleet/NGC Pull Key/credential', 'name': 'nvcr-pull',
+    'ngc': {'ref': 'op://Fleet/NGC/credential', 'name': 'nvcr-pull',
             'key': '.dockerconfigjson', 'type': 'kubernetes.io/dockerconfigjson'},
     'ngc-push': {'ref': 'op://Fleet/NGC NIM Operations PAT/credential', 'name': PUSH_SECRET,
                  'key': '.dockerconfigjson', 'type': 'kubernetes.io/dockerconfigjson'},

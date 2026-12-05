@@ -81,7 +81,7 @@ Coordinate use of the shared namespace. Remove only the objects your task create
 
 The guard-based image-publishing workflow requires an enforced fence. See the runbook for `k8s-guard build run` in the pre-made namespace. Use native arm64 and amd64 builds. Publish the index with `build index` under the amd64 claim. Tag images with the source commit. Never use `latest`. The runbook's Images section gives the first-run checks, timing records and teardown.
 
-For a private clone, `secret git --repo <owner>/<repo>` reads `op://Fleet/<owner>-<repo> deploy key/private key`. The item holds a read-only key in OpenSSH format. `secret ngc` makes `nvcr-pull` from `op://Fleet/NGC Pull Key/credential`. A missing pull key returns `secret_unavailable`.
+For a private clone, `secret git --repo <owner>/<repo>` reads `op://Fleet/<owner>-<repo> deploy key/private key`. The item holds a read-only key in OpenSSH format. `secret ngc` makes `nvcr-pull` from `op://Fleet/NGC/credential`. A missing pull key returns `secret_unavailable`.
 
 The build uses `nvcr-push`. Use `secret ngc-push --exposure-accepted` only after the owner records approval of the PAT exposure. The guard removes the build Secret during claim teardown.
 
