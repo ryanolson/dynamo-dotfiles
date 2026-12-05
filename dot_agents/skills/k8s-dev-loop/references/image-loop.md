@@ -24,7 +24,7 @@ vk -n <task> exec <dev-pod> -- \
 
 Copy to a new filename and rename: overwriting a running executable fails. The harness or the operator owns the foreground `kubectl exec`, captures its output as the controller log, and stops the previous invocation before starting another. Guarantee exactly one active controller: scale any StatefulSet replica of it in the task namespace to zero first, and delete the dev pod if process ownership becomes uncertain.
 
-If the harness detaches the controller, use `setsid` alone, no `nohup`. `nohup` sets `SIGHUP` to `SIG_IGN`, and children inherit it. A `SIGHUP` stop then leaves the old controller running after the next build: edits do not take effect, and a second start gives two reconcilers. Do not use `$!` for the stop: with job control, `setsid` can fork and `$!` is the wrapper. Have the child write its own PID file, then stop that PID with `SIGTERM` and check that it is gone before starting another:
+If the harness detaches the controller, use `setsid` alone, no `nohup`. `nohup` sets `SIGHUP` to `SIG_IGN`, and children inherit it. A `SIGHUP` stop then leaves the old controller running after the next build: edits do not take effect, and a second start gives two reconcilers. Do not use `$!` for the stop: with job control, `setsid` can fork and `$!` is the wrapper. Have the child write its own PID file, stop that PID with `SIGTERM`, and wait with `kill -0` for as long as shutdown takes. The PID file is removed only after the process is gone:
 
 ```bash
 set -e
@@ -39,13 +39,13 @@ controller_pid=$(cat "$controller_pid_file")
 test -n "$controller_pid"
 
 kill -TERM "$controller_pid"
-for _ in $(seq 1 50); do
-  if ! ps -p "$controller_pid" -o pid=,stat=,args=; then
-    break
-  fi
-  sleep 0.1
+while kill -0 "$controller_pid" 2>/dev/null; do
+  sleep 1
 done
-! ps -p "$controller_pid" -o pid=,stat=,args=   # no output: it is gone
+if kill -0 "$controller_pid" 2>/dev/null; then
+  echo "controller $controller_pid still running; not starting another" >&2
+  exit 1
+fi
 rm -f "$controller_pid_file"
 ```
 
