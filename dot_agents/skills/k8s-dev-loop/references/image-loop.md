@@ -24,7 +24,17 @@ vk -n <task> exec <dev-pod> -- \
 
 Copy to a new filename and rename: overwriting a running executable fails. The harness or the operator owns the foreground `kubectl exec`, captures its output as the controller log, and stops the previous invocation before starting another. Guarantee exactly one active controller: scale any StatefulSet replica of it in the task namespace to zero first, and delete the dev pod if process ownership becomes uncertain.
 
-If the harness detaches the controller, use the repository's long-run recipe or start it with `setsid nohup`, stdin on `/dev/null`, and output in a log. A detached process in the parent's session can receive `SIGHUP` when the parent exits, silently leaving no reconciler. Record its PID and keep the exactly-one-controller check.
+If the harness detaches the controller, use `setsid` alone, no `nohup`. `nohup` sets `SIGHUP` to `SIG_IGN`, and children inherit it. A `SIGHUP` stop then leaves the old controller running after the next build: edits do not take effect, and a second start gives two reconcilers. Record the PID, stop with `SIGTERM`, and check that the process is gone before starting another:
+
+```bash
+setsid /tmp/<controller> run --namespace <task> \
+  </dev/null > /tmp/<controller>.log 2>&1 &
+controller_pid=$!
+
+kill -TERM "$controller_pid"
+wait "$controller_pid" || true
+ps -p "$controller_pid" -o pid=,stat=,args=   # no output: it is gone
+```
 
 ## Minimal prebuilt-binary image (when the image is under test)
 

@@ -2,7 +2,7 @@
 
 The fastest loop. The controller runs as an ordinary process on the dev host and talks to the vCluster's API server through the port-forward. The controller needs no Docker, registry or pod. A warm rebuild plus a process restart is a 2-4 second cycle.
 
-Use it for CRD installation and discovery, object reconcile, manifest rendering, apply/prune behavior, RBAC failures and scale preconditions. Do not use it as the full controller test: a controller that calls a hub's Service DNS name or scrapes pod IPs cannot finish scale-down or ordered stop from the host, because API access alone provides neither cluster DNS nor pod-IP routing. For those, use the dev-pod variant in `image-loop.md`.
+Use it for CRD discovery, object reconcile, manifest rendering, apply/prune behavior, RBAC failures and scale preconditions. Do not use it as the full controller test: a controller that calls a hub's Service DNS name or scrapes pod IPs cannot finish scale-down or ordered stop from the host, because API access alone provides neither cluster DNS nor pod-IP routing. For those, use the dev-pod variant in `image-loop.md`.
 
 ## 1. Connect
 
@@ -23,26 +23,26 @@ kubectl --kubeconfig "$D/vc.yaml" config set-cluster "$cluster_name" \
   --server="https://localhost:$P" >/dev/null
 ```
 
-Use `localhost`, not `127.0.0.1`: the vCluster's server certificate names `localhost`. A restarted forward normally has a new port. If the kubeconfig keeps the old port, `vk` still works through its `--server` flag but the controller's next start fails with a connection error. Recreate the kubeconfig instead if that is simpler.
+Use `localhost`, not `127.0.0.1`: the vCluster's server certificate names `localhost`. A restarted forward normally has a new port. If the kubeconfig keeps the old port, `vk` still works through its `--server` flag but the controller's next start fails with a connection error. The Secret's kubeconfig cannot carry the OS-assigned `$P`, so rewriting the server after every restart is mandatory.
 
-## 2. Install the CRDs and the task namespace
+## 2. Check the prepared CRDs and the task namespace
 
-Create one task namespace inside the vCluster. Apply only the controller's CRDs and RBAC, not its in-cluster controller workload:
+The `k8s-vcluster` setup must already provide the controller's CRDs and required RBAC. This loop does not install CRDs or an operator. Verify each required CRD, then create the task namespace:
 
 ```bash
+vk get crd <controller-crd-name>
 vk create namespace <task>
-vk apply --server-side -f <controller-crd-manifest>
-vk apply --server-side -f <controller-rbac-manifest>
 ```
 
-Do not pipe a controller's full manifest stream into `vk apply`. That stream can include a one-replica StatefulSet. A placeholder image then creates a pull-error pod, while a usable image starts a second reconciler beside the host process.
+If a required CRD is absent, stop. Use `k8s-vcluster` to prepare the CRDs or operator, then return to this loop.
 
-If the task needs the full manifest set for another reason, scale the in-cluster controller to zero and wait for its pod to disappear before the host run:
+Check that no in-cluster operator is already running, including one left by the `k8s-vcluster` setup. Use the controller's actual pod label:
 
 ```bash
-vk -n <task> scale statefulset/<controller> --replicas=0
-vk -n <task> get pods   # repeat until no controller pod remains
+vk get pods --all-namespaces -l app=<controller>
 ```
+
+If this returns a controller pod, stop. Scale that operator to zero through the setup that owns it and wait until no controller pod remains. Do not start the host controller against an active or restorable in-cluster operator.
 
 Exactly one reconciler may run against the task namespace: the host process or the in-cluster controller, never both.
 
@@ -74,8 +74,7 @@ Measured on one Rust controller on an arm64 dev host with sccache: warm debug bu
 
 ```bash
 vk delete namespace <task> --wait=true
-# Delete CRDs and other cluster-scoped objects the task made inside the vCluster.
-# Then, with the bot's kubeconfig and --context, check the host: no pod whose name
+# With the bot's kubeconfig and --context, check the host: no pod whose name
 # contains -x-<task>-x- remains in the vCluster's host namespace.
 kill "$PF"; rm -rf "$D"
 ```

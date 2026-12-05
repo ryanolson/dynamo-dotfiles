@@ -17,7 +17,7 @@ This skill is repository-independent. It names the loops and the guardrails. A r
 
 | Loop | Cycle time | What it proves | What it cannot prove |
 |---|---|---|---|
-| Host binary against the vCluster API | 2-4 s | CRD install and discovery, object reconcile, rendering, apply/prune, RBAC failures, scale preconditions | Scale-down and ordered stop that need cluster DNS or pod-IP routing; in-pod behavior |
+| Host binary against the vCluster API | 2-4 s | CRD discovery, object reconcile, rendering, apply/prune, RBAC failures, scale preconditions | Scale-down and ordered stop that need cluster DNS or pod-IP routing; in-pod behavior |
 | Binary replacement inside a dev pod | ~3-15 s | Full reconcile: scale up/down, EndpointSlices, drain, retire hooks, ordered stop, with real Service DNS and pod-IP access | Image, entrypoint, distroless runtime, StatefulSet restart handoff |
 | Minimal prebuilt-binary image | ~12-22 s remote | The image itself: entrypoint, distroless compatibility, pull, StatefulSet restart handoff | Nothing extra over the dev pod for reconcile logic; use only when the image is under test |
 
@@ -52,7 +52,7 @@ Measure a cross-build before relying on it: a cold cross release build can take 
 
 ## The loops
 
-- `references/host-loop.md` — connect, install CRDs, run the controller binary from the host, and the 2-4 second edit-rebuild-restart cycle.
+- `references/host-loop.md` — connect, verify the prepared CRDs, run the controller binary from the host, and the 2-4 second edit-rebuild-restart cycle.
 - `references/image-loop.md` — build the binary on the host, copy it into a minimal runtime image, tag by commit, push, and when the dev-pod binary-replacement variant is the better choice.
 - `references/fixture.md` — a minimal CPU-only fixture that exercises reconcile, scale and stop without GPU spend, and what each fixture variant proves.
 
