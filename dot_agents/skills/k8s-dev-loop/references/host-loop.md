@@ -39,11 +39,14 @@ If a required CRD is absent, stop. Use `k8s-vcluster` to prepare the CRDs or ope
 Check for both an active operator and a workload that can restore one, including one left by the `k8s-vcluster` setup. For gdl-operator, copy this command verbatim:
 
 ```bash
-set -o pipefail
-vk get pods,statefulsets --all-namespaces | grep gdl-operator
+rows=$(vk get pods,statefulsets --all-namespaces) || {
+  echo "vk failed; stop" >&2
+  exit 1
+}
+printf '%s\n' "$rows" | grep gdl-operator
 ```
 
-This matches the object name instead of assuming a pod label. `pipefail` prevents a failed `vk` from looking like an empty `grep` result. Do not use `-l app=gdl-operator`: the pods carry `app.kubernetes.io/name=gdl-operator`, so that selector misses them. Query the controller's own workload kind (StatefulSet, Deployment, DaemonSet, Job, CronJob); if it is not in this command, add it, and replace `gdl-operator` with the exact object name.
+This matches the object name instead of assuming a pod label. A failed `vk` stops the check with an error instead of looking like an empty `grep` result. Do not use `-l app=gdl-operator`: the pods carry `app.kubernetes.io/name=gdl-operator`, so that selector misses them. Query the controller's own workload kind (StatefulSet, Deployment, DaemonSet, Job, CronJob); if it is not in this command, add it, and replace `gdl-operator` with the exact object name.
 
 Any pod or workload row is a stop. Remove the operator through the setup that owns it, or confirm that the setup will not restore it. A StatefulSet with zero replicas is still restorable. Do not start the host controller while a pod exists or a workload can recreate one.
 
