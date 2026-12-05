@@ -4024,7 +4024,7 @@ BUILDKIT = ('mirror.gcr.io/moby/buildkit:v0.23.2-rootless'
 CRANE = ('gcr.io/go-containerregistry/crane/debug:v0.20.3'
          '@sha256:94f61956845714bea3b788445454ae4827f49a90dcd9dac28255c4cccb6220ad')
 GITHUB_KEY = 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
-PULL_REF = 'op://Fleet/NGC Pull Key/credential'
+PULL_REF = 'op://Fleet/NGC/credential'
 PUSH_REF = 'op://Fleet/NGC NIM Operations PAT/credential'
 
 
