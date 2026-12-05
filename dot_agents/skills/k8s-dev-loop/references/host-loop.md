@@ -1,6 +1,6 @@
 # Host loop: the controller binary against the vCluster API
 
-The fastest loop. The controller runs as an ordinary process on the dev host and talks to the vCluster's API server through the port-forward. No Docker, no registry, no pod. A warm rebuild plus a process restart is a 2-4 second cycle.
+The fastest loop. The controller runs as an ordinary process on the dev host and talks to the vCluster's API server through the port-forward. The controller needs no Docker, registry or pod. A warm rebuild plus a process restart is a 2-4 second cycle.
 
 Use it for CRD installation and discovery, object reconcile, manifest rendering, apply/prune behavior, RBAC failures and scale preconditions. Do not use it as the full controller test: a controller that calls a hub's Service DNS name or scrapes pod IPs cannot finish scale-down or ordered stop from the host, because API access alone provides neither cluster DNS nor pod-IP routing. For those, use the dev-pod variant in `image-loop.md`.
 
@@ -14,7 +14,7 @@ Follow the `k8s-vcluster` skill's `references/connect.md`. It gives you:
 
 Keep the port-forward alive for the whole dev session. Before a batch of calls, check `kill -0 "$PF"` and restart the forward if it died, reading the new port.
 
-So the controller's own Kubernetes client (which reads the kubeconfig's server URL, not a `--server` flag) reaches the vCluster, rewrite the server in the copied kubeconfig once:
+The controller's Kubernetes client reads the kubeconfig's server URL, not a `--server` flag. Rewrite the copied kubeconfig's server before the first run and after every port-forward restart:
 
 ```bash
 cluster_name=$(kubectl --kubeconfig "$D/vc.yaml" config view \
@@ -23,23 +23,32 @@ kubectl --kubeconfig "$D/vc.yaml" config set-cluster "$cluster_name" \
   --server="https://localhost:$P" >/dev/null
 ```
 
-Use `localhost`, not `127.0.0.1`: the vCluster's server certificate names `localhost`.
+Use `localhost`, not `127.0.0.1`: the vCluster's server certificate names `localhost`. A restarted forward normally has a new port. If the kubeconfig keeps the old port, `vk` still works through its `--server` flag but the controller's next start fails with a connection error. Recreate the kubeconfig instead if that is simpler.
 
 ## 2. Install the CRDs and the task namespace
 
-One namespace per task, named for the task. Apply the controller's CRDs and any manifests it needs inside the vCluster only:
+Create one task namespace inside the vCluster. Apply only the controller's CRDs and RBAC, not its in-cluster controller workload:
 
 ```bash
 vk create namespace <task>
-# The controller's own manifest command, if it has one; otherwise apply its CRD files.
-<controller> manifests --namespace <task> --image unused | vk apply --server-side -f -
+vk apply --server-side -f <controller-crd-manifest>
+vk apply --server-side -f <controller-rbac-manifest>
 ```
 
-`--image unused` is fine here: nothing pulls an image in the host loop, because the controller runs on the host.
+Do not pipe a controller's full manifest stream into `vk apply`. That stream can include a one-replica StatefulSet. A placeholder image then creates a pull-error pod, while a usable image starts a second reconciler beside the host process.
+
+If the task needs the full manifest set for another reason, scale the in-cluster controller to zero and wait for its pod to disappear before the host run:
+
+```bash
+vk -n <task> scale statefulset/<controller> --replicas=0
+vk -n <task> get pods   # repeat until no controller pod remains
+```
+
+Exactly one reconciler may run against the task namespace: the host process or the in-cluster controller, never both.
 
 ## 3. Run the controller from the host
 
-Build once, then run with the vCluster kubeconfig:
+Build once in the repository checkout, then run with the vCluster kubeconfig. Do not build from a source copy under `/tmp`: a fixture outside its checkout can make repository tooling choose `/` as the build context. Follow the repository's gotchas rule for candidate paths. For gdl, see `docs/src/development/gotchas.md`, "A test must fail with the defect present".
 
 ```bash
 # Rust example; use the repository's quiet-run wrapper on a shared host.

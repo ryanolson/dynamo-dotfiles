@@ -24,6 +24,8 @@ vk -n <task> exec <dev-pod> -- \
 
 Copy to a new filename and rename: overwriting a running executable fails. The harness or the operator owns the foreground `kubectl exec`, captures its output as the controller log, and stops the previous invocation before starting another. Guarantee exactly one active controller: scale any StatefulSet replica of it in the task namespace to zero first, and delete the dev pod if process ownership becomes uncertain.
 
+If the harness detaches the controller, use the repository's long-run recipe or start it with `setsid nohup`, stdin on `/dev/null`, and output in a log. A detached process in the parent's session can receive `SIGHUP` when the parent exits, silently leaving no reconciler. Record its PID and keep the exactly-one-controller check.
+
 ## Minimal prebuilt-binary image (when the image is under test)
 
 Use this to test the entrypoint, the distroless runtime, the pull, or a StatefulSet restart handoff. Do not build the controller inside Docker on every edit: a one-line source change invalidates the build context and forces a full rebuild.

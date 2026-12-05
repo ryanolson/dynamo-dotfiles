@@ -35,3 +35,4 @@ A fake segment image (a static binary or a tiny HTTP server that answers the thr
 - Requests and limits on every container; no `LoadBalancer` Service, no priority class, nothing cluster-scoped on the host.
 - One task namespace; delete it with `--wait=true`, then verify on the host that no `-x-<task>-x-` pod remains.
 - Give a load generator a deadline and an early exit, so a failed run cannot hold the namespace open.
+- Make every TTL, settle timeout and request deadline outlast the drain or wait it bounds. A 30 s TTL can expire during a slow drain, and a 5 s settle timeout can end before drain hooks report. Size each limit for the slowest expected run, with margin.
