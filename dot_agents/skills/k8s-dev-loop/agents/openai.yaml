@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kubernetes dev loop"
+  short_description: "Iterate on a controller against a standing vCluster: host-binary loop, dev-pod loop, or minimal prebuilt-binary image. CPU-only."
+  default_prompt: "Use $k8s-dev-loop to set up the fast controller dev loop against the standing vCluster on this cluster."

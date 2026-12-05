@@ -15,6 +15,7 @@ agent_skills:
   - gh-pr-description
   - hot-paths
   - k8s-clusters
+  - k8s-dev-loop
   - k8s-vcluster
   - linear-work
   - phone-a-friend
