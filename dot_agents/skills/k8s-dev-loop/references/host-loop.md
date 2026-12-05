@@ -36,13 +36,15 @@ vk create namespace <task>
 
 If a required CRD is absent, stop. Use `k8s-vcluster` to prepare the CRDs or operator, then return to this loop.
 
-Check that no in-cluster operator is already running, including one left by the `k8s-vcluster` setup. Use the controller's actual pod label:
+Check for both an active operator and a workload that can restore one, including one left by the `k8s-vcluster` setup. For gdl-operator, copy this command verbatim:
 
 ```bash
-vk get pods --all-namespaces -l app=<controller>
+vk get pods,statefulsets,deployments --all-namespaces | grep gdl-operator
 ```
 
-If this returns a controller pod, stop. Scale that operator to zero through the setup that owns it and wait until no controller pod remains. Do not start the host controller against an active or restorable in-cluster operator.
+This matches the object name instead of assuming a pod label. Do not use `-l app=gdl-operator`: the pods carry `app.kubernetes.io/name=gdl-operator`, so that selector misses them. For another controller, replace `gdl-operator` with its exact object name.
+
+Any pod or workload row is a stop. Remove the operator through the setup that owns it, or confirm that the setup will not restore it. A StatefulSet with zero replicas is still restorable. Do not start the host controller while a pod exists or a workload can recreate one.
 
 Exactly one reconciler may run against the task namespace: the host process or the in-cluster controller, never both.
 
