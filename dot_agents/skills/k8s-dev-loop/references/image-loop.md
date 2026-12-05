@@ -24,6 +24,32 @@ vk -n <task> exec <dev-pod> -- \
 
 Copy to a new filename and rename: overwriting a running executable fails. The harness or the operator owns the foreground `kubectl exec`, captures its output as the controller log, and stops the previous invocation before starting another. Guarantee exactly one active controller: scale any StatefulSet replica of it in the task namespace to zero first, and delete the dev pod if process ownership becomes uncertain.
 
+If the harness detaches the controller, use `setsid` alone, no `nohup`. `nohup` sets `SIGHUP` to `SIG_IGN`, and children inherit it. A `SIGHUP` stop then leaves the old controller running after the next build: edits do not take effect, and a second start gives two reconcilers. Do not use `$!` for the stop: with job control, `setsid` can fork and `$!` is the wrapper. Have the child write its own PID file, stop that PID with `SIGTERM`, and wait with `kill -0` up to the controller's shutdown budget. Set `SHUTDOWN_BUDGET` longer than the slowest expected drain, with margin. If the budget expires, the stop exits 1 and keeps the PID file; do not start another:
+
+```bash
+set -e
+controller_pid_file=$(mktemp)
+setsid sh -c 'printf "%s\n" "$$" > "$1"; exec /tmp/<controller> run --namespace <task>' \
+  _ "$controller_pid_file" </dev/null > /tmp/<controller>.log 2>&1 &
+for _ in $(seq 1 50); do
+  [ -s "$controller_pid_file" ] && break
+  sleep 0.1
+done
+controller_pid=$(cat "$controller_pid_file")
+test -n "$controller_pid"
+
+kill -TERM "$controller_pid"
+deadline=$(( $(date +%s) + ${SHUTDOWN_BUDGET:-30} ))
+while kill -0 "$controller_pid" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do
+  sleep 1
+done
+if kill -0 "$controller_pid" 2>/dev/null; then
+  echo "controller $controller_pid still running; PID file $controller_pid_file kept; not starting another" >&2
+  exit 1
+fi
+rm -f "$controller_pid_file"
+```
+
 ## Minimal prebuilt-binary image (when the image is under test)
 
 Use this to test the entrypoint, the distroless runtime, the pull, or a StatefulSet restart handoff. Do not build the controller inside Docker on every edit: a one-line source change invalidates the build context and forces a full rebuild.
