@@ -1,20 +1,20 @@
 ---
 name: simple-english
-description: Write or check short, plain text for commit messages, PR and issue descriptions, READMEs, reports, book chapters, docstrings, and code comments. Use it before any of these ship. Do not use it for chat replies.
+description: Write or check short, plain text for PR and issue descriptions, READMEs, reports, book chapters, commit messages, and code comments. Do not use it for chat replies.
 ---
 
 # Simple English
 
 Write the shortest text that gives the reader every fact they need, in the order they need it. Then stop.
 
-Adapted from `ai-dynamo/rhino@a63a717` (`.agents/skills/simple-english`), MIT licensed. Sentence rules follow ASD-STE100 Issue 9; the full catalog is in `references/rules.md`.
+Adapted from `ai-dynamo/rhino@a63a717` (`.agents/skills/simple-english`), MIT licensed. The ASD-STE100 Issue 9 catalog, for strict mode only, is in `references/rules.md`.
 
 ## Authorship
 
 You draft the text; the user signs it.
 
 - Write only facts from the diff, the code, the conversation, or a source you read. Do not invent a motive, a benefit, a risk, or a design reason.
-- In your reply, name each sentence that states something you inferred. The user confirms it before the text ships.
+- Leave out a reason that you had to infer. If the text needs it, mark it in your reply. Hold the text for the user only when it goes to people outside the team in the user's name.
 - Keep your own suggestions out of the text. Put them in your reply.
 - The text has no more ideas than its input. Grammar can add words; it cannot add ideas.
 - When you edit the user's text, change only the words that break a rule. Keep their order and emphasis.
@@ -26,7 +26,6 @@ You draft the text; the user signs it.
 3. Put the answer first: what changed, what was found, what to do.
 4. Draft with the rules below.
 5. Cut. Run the padding checklist. Delete each sentence the reader would not miss.
-6. Report the inferred sentences in your reply.
 
 When you check text instead of writing it, list each problem as: quote, rule, fix.
 
@@ -60,12 +59,12 @@ A recommendation never sits only at the end. Worked example: `references/padding
 
 ## Rules
 
-- Instructions: at most 20 words, one instruction per sentence, imperative, condition first.
-- Descriptions: at most 25 words per sentence, one topic per paragraph, at most six sentences per paragraph.
-- Active voice, simple present tense. Use "can", "will", and "must"; not "should" or "might" unless the fact is uncertain.
+- One idea per sentence and one topic per paragraph. Most sentences stay under 25 words. Let the length vary: a row of clipped sentences is as hard to read as one long one.
+- Instructions: imperative, with the condition first.
+- Active voice, present tense. Use "should" or "might" only for a real uncertainty.
 - One name per thing. Pick "check" or "verify" and keep it.
 - Keep articles and "that". Clipped grammar is harder to read, not shorter to understand.
-- No noun chains longer than three words. No semicolons, "e.g.", "i.e.", "etc.", or "and/or".
+- Break up noun chains longer than three words.
 - Code, commands, paths, flags, identifiers, and quoted errors stay exact.
 - Numbers beat adjectives: "p99 fell from 12 ms to 8 ms", not "much faster". A claim about speed, safety, or compatibility needs a number or a test name.
 - Comments describe the code as it is. The current task, the old code, and past bugs belong in git.
@@ -94,7 +93,7 @@ Delete or rewrite on sight. Examples: `references/padding.md`.
 
 ## Modes
 
-Pragmatic is the default: domain words stay ("idempotent", "webhook"). Use strict mode when the user names STE or ASD-STE100: apply the vocabulary rules in `references/rules.md`, and say that full compliance needs the official dictionary.
+Pragmatic is the default: domain words stay ("idempotent", "webhook"). Use strict mode only when the user names STE or ASD-STE100: apply the sentence limits and the vocabulary rules in `references/rules.md`, and say that full compliance needs the official dictionary.
 
 ## References
 

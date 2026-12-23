@@ -21,9 +21,9 @@ Search the draft for each pattern. Every hit outside code blocks and quoted text
 
 ## Countable checks
 
-1. **Sentence length.** Count words in each sentence. Procedural limit: 20. Descriptive limit: 25. Notes: 25.
+1. **Sentence length (strict mode).** Count words in each sentence. Procedural limit: 20. Descriptive limit: 25. Notes: 25.
    Backticked commands, numbers with units, and identifiers count as one word each (Rule 8.6).
-2. **Paragraph size.** Maximum six sentences per paragraph (Rule 6.6).
+2. **Paragraph size (strict mode).** Maximum six sentences per paragraph (Rule 6.6).
 3. **Multi-word nouns.** Any noun chain over three words → break it with prepositions (Rule 2.1).
 4. **Instructions per sentence.** One, unless the actions are simultaneous (Rule 5.2).
 

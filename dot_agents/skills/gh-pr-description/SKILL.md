@@ -7,7 +7,7 @@ description: Write or update a concise GitHub PR description without overwriting
 
 Adapted from `ishandhanani/dotfiles@7b54a8c` (`agents/skills/gh-pr-description`).
 
-Use this skill to keep PR summaries concise and walkthroughs complete, accurate, and stable. Fetch the existing body first, update only the managed description block, and preserve all other content verbatim.
+Use this skill to keep PR summaries concise and accurate. Fetch the existing body first, update only the managed description block, and preserve all other content verbatim.
 
 ## Workflow
 
@@ -22,10 +22,10 @@ Use this skill to keep PR summaries concise and walkthroughs complete, accurate,
 3. Compose the managed block.
    - Keep intro to exactly 2 sentences: what changed and why it matters.
    - Keep implementation to 3-6 bullets.
-   - Keep a complete reviewer-facing technical explanation inside the walkthrough `<details>` block; follow [Walkthrough Content](#walkthrough-content).
+   - Add the walkthrough `<details>` block only for a change to a lifecycle, protocol, or ordering rule that a reviewer cannot follow from the diff; follow [Walkthrough Content](#walkthrough-content).
    - Treat `Before and After` as opt-in. Before adding it to a PR that does not already contain it, ask the user and wait for explicit approval. Use it primarily for concise, comparable error, diagnostic, or output snippets; do not turn general behavior changes into a table. Update an existing approved section without asking again.
    - Include validation, even if it is `Not run (reason)`.
-   - If associated with a Linear ticket, include `CLOSES: <TICKET-ID>`; do not add the full Linear URL.
+   - Add a `CLOSES:` line for a GitHub issue. Name a Linear ticket only in the user's own repositories, by its identifier and never by its URL. In a shared or public repository, leave it out.
    - Add a benchmark section at the bottom only when benchmark results were actually collected. Present headline results as a compact Markdown table with units and baseline deltas where applicable.
    - If one simple graph of a metric comparison or trend would be useful, create exactly one, upload it to a gist, and embed its raw image URL below the table. Prefer SVG for crisp text and gist compatibility; skip the graph when the table is sufficient.
 4. Update the body.
@@ -44,7 +44,7 @@ Use exactly these hidden markers:
 <!-- codex-pr-description:start -->
 Two-sentence intro. The second sentence should explain why the change matters.
 
-CLOSES: DYN-123
+CLOSES: #123
 
 ### How This Was Implemented
 - Short implementation bullet.
@@ -98,8 +98,7 @@ Omit inapplicable headings, not applicable information. Refresh the walkthrough 
 
 ## Anti-Slop Rules
 
-- Follow the `simple-english` PR budget: under 150 words plus a test line. Add the "How This Was Implemented" walkthrough only for a change to a lifecycle, protocol, or ordering rule that a reviewer cannot follow from the diff.
-- Write a `CLOSES:` line only for a GitHub issue. Never write a Linear identifier or URL.
+- Follow the `simple-english` PR budget: under 150 words plus a test line, not counting a walkthrough.
 - Do not delete content outside the managed block.
 - Do not paste long logs, benchmark dumps, or generated artifacts into the body; link or summarize them.
 - Do not list every changed file; group boring mechanical changes.
