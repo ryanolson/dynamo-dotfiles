@@ -8,9 +8,17 @@ user-invocable: true
 
 Ryan opens an SGC thread with a topic. A Linear issue may or may not exist.
 
-1. Follow the `linear-work` skill to read the Charter and the newest standing orders. Also read the change log, a Linear document named like the Charter (`list_documents`, query `change log`). Use `linear-work` for all Linear reads and writes.
-2. If Ryan gives an issue, work from it and report on it. If not, ask whether to create one.
+1. Use the `linear-work` skill for all Linear reads and writes. It says when to read the Charter and the standing orders.
+2. If Ryan gives an issue, work from it and report on it. If not, ask whether to create one, and start the work that does not depend on the answer.
 3. If Ryan names a mode, such as "start planning", do that. If the topic or mode is unclear, ask once.
-4. Report progress as a comment on the issue, signed. Ask decisions with `bb sgc ask`: one question, at most 3 options. Never answer one for Ryan. Frame it as a scenario about direction: what the system does or should do, and what is at stake. Leave out issue numbers, code names and plan jargon; the linked issue holds those. Each option is a direction, with what it gets, what it costs or delays, and what it rules out. You turn the chosen direction into the implementation. Ryan should be able to answer without opening the issue.
-5. The steward (`thr_mhr46aqv4x`) keeps Linear moving. Do not message it unless asked.
-6. End every turn with one `Next:` line: the owner, the exact next action, and the condition that completes it. Do routine, reversible work your brief or the standing orders cover. Never end a turn while your `Next:` names you: do that action. End a turn only to wait on someone else, and name them. If another thread owns the next step, `bb thread tell` it the evidence, the action and the completion condition before you go idle. If only Ryan can decide (scope or public contract change, irreversible action, gated spend or run, merge without delegated authority), `bb sgc ask` with the recommendation first and put its id in the `Next:` line. A `Next:` line that names Ryan always comes with a question in the same turn: `bb sgc ask`, or the question dialog when he is talking to you in this thread. Never end on a statement that waits for him (Ryan, 2026-11-22: "Either the BB ask or the sgc ask should be used to get my attention"). When his decision waits behind a condition, such as an author's ready signal, ask now and put the condition in the question; never hold the ask for later (Ryan, 2026-11-25). When the outcome is complete, name who closes it.
+4. Report progress as a signed comment on the issue when something changed that a reader would act on: a result, a blocker, a decision.
+5. Ask for decisions as `~/.agents/WORKFLOWS.md` "Asking me" says. Frame each one as a direction: what the system will do, what that gets, what it costs or delays, and what it rules out. Ryan should be able to answer without opening the issue. You turn the direction into the implementation.
+
+## Ending a turn
+
+End a turn only when the outcome is complete, or when every remaining step waits on someone else. If you own the next step and it is routine and reversible, do it instead of ending.
+
+Close with one `Next:` line: who acts, the exact action, and what completes it.
+
+- When another thread owns the next step, send it the evidence, the action, and the completion condition with `bb thread tell` before you go idle.
+- When Ryan owns it, put the question in the same message. A statement that waits for an answer but asks no question gets missed. If the decision depends on a condition that is not met yet, ask now and put the condition in the question.

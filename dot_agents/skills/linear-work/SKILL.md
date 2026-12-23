@@ -8,15 +8,17 @@ user-invocable: true
 
 Linear holds the owner's work items: plans, follow-ups, and the queue that agents work through. The owner sets what matters (priority) and approves projects and plans. Agents create, claim, update, and close tickets inside those limits.
 
-**The Charter comes first.** Before you file, claim, approve, or close anything, fetch the Charter document and the newest initiative update: `list_documents` with the query `Charter`, then the latest initiative status update, which holds the standing orders. The Charter holds the rules that change: how to pick work, the approval gate and its labels, the signature line that starts every comment and issue you write, the claim and release comments, and the merge rules. Where this skill and the Charter disagree, the Charter wins. This skill covers what the Charter leaves out: the hierarchy, the fields, the issue body, and how to file and close.
+**The Charter comes first.** Once per session, before you file, claim, approve, or close anything, fetch the Charter document and the newest initiative update, which holds the standing orders: search the documents for `Charter`, then list the initiative's updates. Fetch them again only right before a merge or a gated run. Do not fetch the reference or the change log unless the Charter sends you there for the step at hand. The Charter holds the rules that change: how to pick work, the approval gate and its labels, the signature line that starts every comment and issue you write, the claim and release comments, and the merge rules. Where this skill and the Charter disagree, the Charter wins. A standing order about finished work or a past date is stale: say so in one line and go on. A stale order never opens a gate (a merge, spend, or a cluster write); ask for that.
 
-Reach Linear through the `linear` MCP server (see `~/.agents/ENVIRONMENT.md`). If the server is not connected, stop and tell the owner. Do not use the API another way.
+This skill covers what the Charter leaves out: the hierarchy, the fields, the issue body, and how to file and close.
+
+Reach Linear through the `linear` MCP server (see `~/.agents/ENVIRONMENT.md`), or through `sgc-linear` in a tool without MCP. Tool names change between server versions, so find a tool by what it does. If neither works, tell the owner, and go on with the work that does not need Linear.
 
 ## The team
 
-Every ticket lives in the owner's private team. Find it with `list_teams`: it is the only team the key returns. If `list_teams` returns more than one team, ask the owner which one to use. Do not guess.
+Every ticket lives in the owner's private team. List the teams: it is the only one the key returns. If you get more than one, ask the owner which one to use.
 
-**Never write the team's name, its key, a ticket identifier, or a Linear URL into a repository**: not in code, comments, docs, commit messages, or branch names. Repositories can be mirrored publicly, and the tracker is private. A PR title or body in the owner's own repositories may name its ticket, so that Linear links the two. Also put the commit or PR URL on the ticket (`create_attachment` or a comment).
+**Never write the team's name, its key, a ticket identifier, or a Linear URL into a repository**: not in code, comments, docs, commit messages, or branch names. Repositories can be mirrored publicly, and the tracker is private. A PR title or body in the owner's own repositories may name its ticket, so that Linear links the two. Also put the commit or PR URL on the ticket (an attachment or a comment).
 
 Do not create or change workspace-level objects: initiatives, workspace labels, workspace templates. The workspace is shared with a whole company. Keep everything inside the team.
 
@@ -30,7 +32,7 @@ Do not create or change workspace-level objects: initiatives, workspace labels, 
 | Sub-issue | A follow-up found while working on the parent and deferred, or one step of a parent that is too big for one change. | Agents. |
 | Project document | A plan or design in progress that is too long for an issue body, and the reports about the work (a bake-off, a measurement campaign). | Agents. |
 
-Durable knowledge does not stay in Linear. Once the work is built, how it works and why goes into the repository's book (see "Documentation" in `AGENTS.md`). A ticket is a brief and a record, not documentation.
+Durable knowledge does not stay in Linear. Once the work is built, how it works and why goes into the repository's book (see "Documentation" in `~/.agents/WORKFLOWS.md`). A ticket is a brief and a record, not documentation.
 
 ## Fields
 
@@ -41,10 +43,10 @@ Durable knowledge does not stay in Linear. Once the work is built, how it works 
 
 ## Status
 
-The Charter's approval gate defines each status and who may move an issue. For filing, two rules:
+The Charter's approval gate defines each status and who may move an issue. For filing:
 
 - Every ticket an agent creates goes to **Triage**, with two exceptions: an item the owner already deferred, or a bare idea with no plan to build it, goes to **Backlog** with the `idea` label.
-- An agent does not move its own ticket to Todo. Send the steward the ticket's identifier and start nothing before approval.
+- An agent does not move its own ticket to Todo. Ask the owner to approve it, and do not build it before that. When the owner asks for the work directly in a thread, that is the approval: say so on the ticket.
 - A ticket that you cancel or mark as a duplicate gets a comment that says why, or links the duplicate.
 
 A ticket that waits on something outside it (an owner decision, an owner action, another team) gets the waiting label that the standing orders name, on the root of a chain only. For an owner decision, add an `## Open question` section to the body, with the options. A ticket that waits on another ticket uses Linear's blocked-by relation instead, without the label. Remove the label when the wait ends.
@@ -78,10 +80,6 @@ Write titles in the imperative, under 70 characters: "Seal the crossing marker t
 
 Pick and claim as the Charter says ("How to pick work" and "The agent loop"): which projects and labels are open to you, the order, and the `claim:` and `release:` comments. In the claim comment, name your model, your branch, and its base commit. Claim one ticket per agent at a time.
 
-## Spend
-
-There are no token budgets now. Report your token or compute use in the closing comment when your tool shows it.
-
 ## Close a ticket
 
 When the change merges, move the ticket to Done and comment with:
@@ -98,4 +96,4 @@ A PR or review that defers work files each deferred item as its own issue, in Tr
 
 ## Ask the owner
 
-Ask through `bb sgc ask` with `--issue <ticket>`: one scenario per question, the outcomes as options, your recommendation first. Ask when two projects or milestones could each own a ticket, or when a ticket needs a decision that no ruling covers and that changes its approved scope. Implementation details inside an approved project are yours and the steward's to decide. Do not ask for priority values: leave the field empty, and the owner sets it in triage.
+Ask as `~/.agents/WORKFLOWS.md` "Asking me" says. Ask when two projects or milestones could each own a ticket, or when a ticket needs a decision that no ruling covers and that changes its approved scope. Implementation details inside an approved project are yours to decide. Do not ask for priority values: leave the field empty, and the owner sets it in triage.
