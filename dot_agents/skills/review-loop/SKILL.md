@@ -13,28 +13,28 @@ Run this only once the feature mostly works and relevant tests pass.
 
 - **Range.** Pin the base commit before the first pass. Each pass reviews `<base>..<current head>`, so it sees the fixes from the passes before it, and gets the earlier rulings.
 - **Reviewer.** A reviewer the user names wins: "fable mega review" means Fable, "codex mega review" means a Codex bb thread. Otherwise use the cross-family row of the "Model routing" table in `ENVIRONMENT.md` for the author's family. Never the model that wrote the code.
-- **Gotchas.** Name the repo book's "Coding gotchas" chapter in every reviewer brief, when the book has one.
+- **Brief.** Give the reviewer the goal, what the change must do, what is out of scope, the earlier rulings, and the entries of the repo book's "Coding gotchas" chapter that apply. A reviewer that does not know the scope reports what lies outside it.
 - **Rubric.** Use the repository's own review skill when its agent file names one; otherwise the global `strict-review`.
 
 ## Loop
 
 1. Launch a fresh reviewer on the range, in test-backed mode (below) when it can build and run the tests, otherwise read-only. It reports findings in the rubric's format. It never edits implementation files on the implementer's branch, and adds no labels.
-2. Rule on each finding before touching code, as `AGENTS.md` "Validating a claim" says: valid, partially valid, or invalid. A finding that repeats an earlier ruling without new evidence stays ruled.
-3. Fix the valid blocker and major findings that are in scope, each with a test that failed first. When a valid finding is a race or a flaky test, the same fix adds or updates its lesson in the repo book's "Coding gotchas" chapter (`AGENTS.md`, "The book"). Record minor findings and out-of-scope suggestions for the next milestone's plan; do not fix them now. Simplification ideas are advisory.
+2. Rule on each finding before touching code, as `WORKFLOWS.md` "Validating a claim" says: valid, partially valid, or invalid. Check the severity too: a finding that supported use cannot reach is at most a suggestion, whatever the reviewer called it. A finding that repeats an earlier ruling without new evidence stays ruled.
+3. Fix the valid blocker and major findings that are in scope, each with a test that failed first. Prefer the fix that removes the cause over a guard for the one case. When a race or a flaky test teaches something that no entry of the "Coding gotchas" chapter covers, add it (`WORKFLOWS.md`, "The book"). Record minor findings and out-of-scope suggestions for the next milestone's plan; do not fix them now. Simplification ideas are advisory.
 4. Run the relevant tests under a sized `timeout`.
 5. Send the next pass to the same reviewer thread: the new commit range and its own open findings. It re-checks each open finding as well as the new diff, so it does not re-read the code from scratch. Under the Charter, pass 1 uses a free-tier reviewer and a paid reviewer from another family follows when the Charter calls for one; that is a second reviewer thread, kept the same way.
 
 **Stop** at the earliest of:
 
-- the pass budget: 3 passes for code and 2 rounds for a design doc by default, counted per milestone or document across every run of this skill (read the earlier records). Starting the skill again does not reset the count. If serious findings remain and more passes would help, ask me (under BB, `bb sgc ask`): what remains, and how many more passes. Go on only with my yes;
+- the pass budget: 3 passes for code and 2 rounds for a design doc by default, counted per milestone or document across every run of this skill (read the earlier records). Starting the skill again does not reset the count;
 - a pass with no new valid blocker or major finding;
 - a pass whose only findings repeat earlier rulings.
 
 Under the Charter, neither of the last two stops the loop before a required paid review: only the paid reviewer's pass can end it.
 
-A fix made after the last pass gets a narrow pass of its own that checks only that fix.
+**At the end of the budget**, fix the valid blockers and majors that remain, and run one narrow pass that checks only that fix. When it is clean, the loop is clean: go to Finish without asking. When a blocker or major is still open after it, stop and ask me for more passes, as `WORKFLOWS.md` "Asking me" says: what remains, why the fixes are not converging, and what you recommend.
 
-If a serious finding is still open at the budget, stop and report it with your ruling. Do not start another pass.
+**Stop early and ask** when the only fix for a blocker or major needs a redesign, costs a major performance regression, or changes scope. New defects of the same kind in pass after pass mean the design is wrong, not the last fix: say that, and propose the design change.
 
 ## Test-backed findings
 
@@ -62,4 +62,4 @@ The reviewer has the context of each discovery; a failing test carries that cont
    - Commit to `main`: commit and push.
    - Pull request that its driver may merge (the Charter names the repositories and the labels): merge it when the build is green on the merged tree.
    - Any other pull request: push the branch and leave the PR open for the person who merges. Add the `human-review` label where the repository has one, and only now, after the loop is clean.
-4. End with the `AGENTS.md` status block, including the number of passes and the open findings.
+4. End with the branch, commit, PR and merge state, the number of passes, and the open findings.

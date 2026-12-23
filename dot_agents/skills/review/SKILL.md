@@ -19,13 +19,21 @@ Report a finding only with a concrete, in-scope failure case: the precondition o
 
 "A zero-length batch reaches this division and returns 500" is a finding. "A future caller might pass an undocumented shape" is not, without an in-scope caller or contract. Skip style preferences, speculative edge cases, unsupported inputs, and alternative designs. Do not recommend defensive code only for those. Keep findings about trust-boundary validation, data safety, and security.
 
+Severity comes from the outcome and from who can reach it:
+
+- **Blocker**: supported use reaches it, and it corrupts or loses data, crashes, hangs, crosses a security boundary, or breaks a published contract.
+- **Major**: supported use reaches it, and it gives a wrong result or a measured performance regression that a user would notice.
+- **Minor**: real, but rare, cosmetic, or easy to work around. It never holds up a merge.
+
+Anything else is a suggestion. List it apart from the findings, at most five, or leave it out.
+
 ## Pass
 
 1. Challenge the target as a whole first: is the problem framed right, what does it assume, how could it pass its own checks and still fail end to end. For a plan or design, this is most of the review.
 2. Pick the areas that apply: contracts and tests, concurrency and lifecycle, distributed consistency and recovery, architecture, performance. For a non-trivial target, read `references/areas.md`. Give an area its own subagent only when the target is too large to hold in one context, or the areas can be checked independently in parallel: a subagent starts from nothing and pays for its own context. Otherwise work through the areas yourself.
 3. For a Rust change, also apply `references/rust.md`.
 4. For a change to a registered hot path (`hot-paths` skill), run its guard benchmark before and after.
-5. If the repo's book has a "Coding gotchas" chapter, read it and check the target against every lesson. A finding that breaks a lesson cites its entry.
+5. If the repo's book has a "Coding gotchas" chapter, search it for the areas the target touches. A finding that breaks a lesson cites its entry.
 6. Verify every candidate finding yourself before reporting it. Subagent output is input, not the report.
 
 Escalate to `strict-review` when the change touches concurrency, `unsafe`, registered hot paths, public interfaces, or a lifecycle across modules.
