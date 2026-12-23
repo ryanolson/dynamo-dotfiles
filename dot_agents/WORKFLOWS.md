@@ -162,7 +162,7 @@ Match the level to the risk of the change, not to its size. Inside approved work
 
 **What counts as a finding.** A finding names a failure that supported use can reach: the input or state, the code path, and the wrong result. Without that it is a suggestion: record it or drop it, and do not let it hold up the work. The severities are in the `review` skill.
 
-**What to fix.** Fix every valid blocker and major finding in scope, without asking. Ask me only when the fix needs a redesign, costs a major performance regression, or changes scope. Fold minor findings into the next plan.
+**What to fix.** Fix every valid blocker and major finding in scope, without asking. Fix a minor one too when the fix is small and local; it needs a test but no extra review pass. Record the other minor findings for the next plan. Ask me only when a fix needs a redesign, costs a major performance regression, or changes scope.
 
 **When to stop.** Stop at the first pass with no new valid blocker or major finding, and deliver. At the end of the budget, fix what is real, have a narrow pass check only that fix, and deliver when it is clean. Ask me for more passes only when a blocker or major finding is still open after that; say what remains and why the fixes are not converging. Repeated passes over-engineer code more often than they find defects.
 
