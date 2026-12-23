@@ -52,6 +52,8 @@ check_copy() {
     [[ "$result" == ok ]] || { printf 'bb-backup: the database is damaged: %s\n' "${result%%$'\n'*}" >&2; return 1; }
     threads=$(sqlite3 "$restored/bb.db" 'SELECT count(*) FROM threads;') || return 1
     printf '%s restores: database ok, %s threads\n' "$(basename "$file")" "$threads"
+    # A server that was reset has a sound database with nothing in it.
+    [[ "$threads" != 0 ]] || { printf 'bb-backup: this copy has no threads\n' >&2; return 2; }
     rm -rf "$restored"
 }
 
@@ -72,11 +74,14 @@ cmd_run() {
     [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || fail 'BB_BACKUP_KEEP must be a number above 0'
     need_tools
     start_work
-    local name file count
+    local name file count rc=0
     name="bb-server-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
     file="$work/$name"
     bb server export --out "$file" >/dev/null 2>"$work/export.err" || { cat "$work/export.err" >&2; fail 'the export failed'; }
-    check_copy "$file" || fail 'the new copy does not restore; the older copies stay'
+    check_copy "$file" || rc=$?
+    # The first copy of a new server can be empty. Later, an empty copy must not push out a full one.
+    [[ "$rc" == 0 || ( "$rc" == 2 && -z "$(newest)" ) ]] ||
+        fail 'the new copy is empty or does not restore; the older copies stay'
     mv "$file" "$DIR/$name"
     count=$(copies | wc -l)
     if (( count > KEEP )); then
@@ -89,7 +94,7 @@ cmd_check() {
     [[ -f "$file" ]] || fail 'there is no copy to check'
     need_tools
     start_work
-    check_copy "$file" || fail "$file does not restore"
+    check_copy "$file" || fail "$file is empty or does not restore"
 }
 
 cmd_status() {
@@ -103,6 +108,8 @@ cmd_status() {
 cmd_install() {
     [[ "$(uname -s)" == Darwin ]] || fail 'install works on macOS only; run bb-backup run from a systemd timer or cron'
     valid_url "${1:-}" || fail 'usage: bb-backup install SERVER_URL'
+    [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || fail 'BB_BACKUP_KEEP must be a number above 0'
+    [[ "$DIR" =~ ^/[A-Za-z0-9\ ._/-]+$ ]] || fail 'BB_BACKUP_DIR must be a full path (letters, digits, space, . _ -)'
     need_tools
     fdesetup status 2>/dev/null | grep -q 'FileVault is On' || fail 'the disk is not encrypted; turn on FileVault first'
     mkdir -p "$DIR" "$(dirname "$PLIST")"
@@ -116,6 +123,8 @@ cmd_install() {
     <key>ProgramArguments</key><array><string>$SELF</string><string>run</string></array>
     <key>EnvironmentVariables</key><dict>
         <key>BB_SERVER_URL</key><string>$1</string>
+        <key>BB_BACKUP_DIR</key><string>$DIR</string>
+        <key>BB_BACKUP_KEEP</key><string>$KEEP</string>
         <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     </dict>
     <key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>23</integer></dict>
@@ -131,6 +140,7 @@ EOF
 
 cmd_remove() {
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || fail 'launchd still has the daily run; try again'
     rm -f "$PLIST"
     printf 'the daily run is removed. The copies in %s stay.\n' "$DIR"
 }

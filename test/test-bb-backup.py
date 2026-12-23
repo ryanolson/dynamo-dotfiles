@@ -31,7 +31,7 @@ class BbBackup(unittest.TestCase):
         self.bin = self.home / 'bin'
         self.bin.mkdir()
         self.stub('bb', BB)
-        self.stub('launchctl', '#!/bin/sh\necho "$*" >> "$HOME/launchctl.log"\n')
+        self.stub('launchctl', '#!/bin/sh\necho "$*" >> "$HOME/launchctl.log"\n[ "$1" != print ] || [ -e "$HOME/stuck" ]\n')
         self.stub('fdesetup', '#!/bin/sh\necho "FileVault is On."\n')
         self.stub('uname', '#!/bin/sh\necho Darwin\n')
         self.dir = self.home / '.local/share/bb-backup'
@@ -42,12 +42,12 @@ class BbBackup(unittest.TestCase):
         (self.bin / name).write_text(text)
         (self.bin / name).chmod(0o755)
 
-    def export(self, damage=False):
+    def export(self, damage=False, threads=20):
         db = self.home / 'bb.db'
         db.unlink(missing_ok=True)
         with sqlite3.connect(db) as conn:
             conn.execute('CREATE TABLE threads (id TEXT, body TEXT)')
-            conn.executemany('INSERT INTO threads VALUES (?, ?)', [(str(i), 'x' * 3000) for i in range(20)])
+            conn.executemany('INSERT INTO threads VALUES (?, ?)', [(str(i), 'x' * 3000) for i in range(threads)])
         conn.close()
         if damage:
             data = bytearray(db.read_bytes())
@@ -66,6 +66,24 @@ class BbBackup(unittest.TestCase):
         self.dir.mkdir(parents=True, exist_ok=True)
         for day in days:
             (self.dir / f'bb-server-202001{day:02}T000000Z.tar.gz').write_text('old')
+
+    def test_an_empty_copy_does_not_push_out_a_full_one(self):
+        self.export(threads=0)
+        self.assertEqual(self.run_script('run').returncode, 0)
+        self.assertEqual(len(self.copies()), 1)
+        result = self.run_script('run', BB_BACKUP_KEEP='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('older copies stay', result.stderr)
+        self.assertEqual(len(self.copies()), 1)
+
+    def test_the_daily_run_keeps_the_settings_of_the_install(self):
+        self.assertEqual(self.run_script('install', URL, BB_BACKUP_KEEP='30', BB_BACKUP_DIR=str(self.home / 'copies')).returncode, 0)
+        plist = plistlib.loads(next((self.home / 'Library/LaunchAgents').iterdir()).read_bytes())
+        self.assertEqual(plist['EnvironmentVariables']['BB_BACKUP_KEEP'], '30')
+        self.assertEqual(plist['EnvironmentVariables']['BB_BACKUP_DIR'], str(self.home / 'copies'))
+        (self.home / 'stuck').touch()
+        self.assertNotEqual(self.run_script('remove').returncode, 0)
+        self.assertEqual(len(list((self.home / 'Library/LaunchAgents').iterdir())), 1)
 
     def test_run_keeps_a_checked_private_copy(self):
         result = self.run_script('run')
