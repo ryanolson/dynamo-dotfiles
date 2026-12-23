@@ -91,7 +91,7 @@ and `#!/bin/bash -l` SLURM batch scripts are unaffected).
 > /codex:setup
 > ```
 >
-> Leave the stop-time review gate off. `/codex:setup --enable-review-gate` makes Codex review each Claude turn when the turn stops. Instead, the agent runs the review that its work calls for, or suggests one for untracked work. See the "Review cadence" section of `dot_agents/AGENTS.md`.
+> Leave the stop-time review gate off. `/codex:setup --enable-review-gate` makes Codex review each Claude turn when the turn stops. Instead, the agent runs the review that its work calls for, or suggests one for untracked work. See the "Review cadence" section of `dot_agents/WORKFLOWS.md`.
 >
 > `codex-review-gate` installs the plugin and sets the gate for each workspace:
 > ```
@@ -153,7 +153,7 @@ Installed skills:
 | `repo-skills` | Copies personal skills into public `ai-dynamo` repos and reports drift both ways; skips `ryanolson` and `NVIDIA-dev` repos |
 | `k8s-clusters` | Points to the Linear cluster runbook; cluster profiles in an uncommitted `~/.config/k8s-clusters/profiles.toml`; `k8s-check`, a read-only access check as the agents' bot that prints JSON |
 | `k8s-vcluster` | Works inside the owner's standing vClusters as the agents' bot: reads the vCluster's kubeconfig Secret, port-forwards to its API, and applies CRDs and operators there without touching the host |
-| `sgc-thread` | Starts a Stargate Command thread: read the Charter and change log, work from a Linear issue if one exists, report on it, ask decisions with `bb sgc ask` |
+| `sgc-thread` | Starts a Stargate Command thread: work from a Linear issue if one exists, report on it, ask for decisions, and end each turn with the next step |
 
 Sources: [`ai-dynamo/rhino`](https://github.com/ai-dynamo/rhino),
 [`ishandhanani/dotfiles`](https://github.com/ishandhanani/dotfiles), plus practice distilled from

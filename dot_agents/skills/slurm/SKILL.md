@@ -123,7 +123,7 @@ Mount the cache into the container at its own path, and check the size against t
 - Never use `--pty` for a non-interactive command.
 - Respect the cluster's job-name policy, where it has one.
 
-Run tests under `timeout` as `AGENTS.md` says. A job that hangs holds the allocation until the walltime runs out.
+Run tests under `timeout` as `~/.agents/WORKFLOWS.md` "Bounded test runs" says. A job that hangs holds the allocation until the walltime runs out.
 
 ## Hold a node only where holding is free
 
