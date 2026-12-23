@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Keep daily copies of the bb server's data on another machine, and prove that each copy restores.
+set -euo pipefail
+umask 077
+
+DIR="${BB_BACKUP_DIR:-$HOME/.local/share/bb-backup}"
+KEEP="${BB_BACKUP_KEEP:-14}"
+MAX_AGE_HOURS=30
+LABEL=dev.fleet.bb-backup
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+SELF="$HOME/.local/bin/bb-backup"
+
+fail() { printf 'bb-backup: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+usage: bb-backup run                  export from BB_SERVER_URL, check the copy, delete old copies
+       bb-backup check [FILE]         restore a copy (default: the newest) to a temporary folder and
+                                      open its database. It does not start a server.
+       bb-backup status               fail when the newest copy is older than 30 hours
+       bb-backup install SERVER_URL   macOS: run it each day at 04:23 with launchd
+       bb-backup remove               stop the daily run and keep the copies
+
+Copies are in ~/.local/share/bb-backup (BB_BACKUP_DIR), 14 of them (BB_BACKUP_KEEP). A copy is not
+encrypted and holds the credentials of the server: use a machine with an encrypted disk.
+Not in a copy: thread files and worktrees.
+EOF
+}
+
+work=""
+cleanup() { [[ -z "$work" ]] || rm -rf "$work"; }
+trap cleanup EXIT
+
+valid_url() { [[ "$1" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]]; }
+
+# The file names hold the UTC time, so the glob order is the age order.
+copies() {
+    local file
+    for file in "$DIR"/bb-server-*.tar.gz; do [[ -f "$file" ]] && printf '%s\n' "$file"; done
+    return 0
+}
+
+newest() { copies | tail -n 1; }
+
+# Restores FILE to a folder in $work and prints what it found.
+check_copy() {
+    local file="$1" restored="$work/restored" result threads
+    rm -rf "$restored"
+    bb server import --yes --data-dir "$restored" "$file" >/dev/null 2>"$work/import.err" ||
+        { cat "$work/import.err" >&2; return 1; }
+    result=$(sqlite3 "$restored/bb.db" 'PRAGMA quick_check;') || return 1
+    [[ "$result" == ok ]] || { printf 'bb-backup: the database is damaged: %s\n' "${result%%$'\n'*}" >&2; return 1; }
+    threads=$(sqlite3 "$restored/bb.db" 'SELECT count(*) FROM threads;') || return 1
+    printf '%s restores: database ok, %s threads\n' "$(basename "$file")" "$threads"
+    rm -rf "$restored"
+}
+
+need_tools() {
+    command -v bb >/dev/null || fail 'bb is not installed'
+    command -v sqlite3 >/dev/null || fail 'sqlite3 is not installed'
+}
+
+start_work() {
+    mkdir -p "$DIR"
+    chmod 700 "$DIR"
+    # In DIR, not in the system folder for temporary files: the copy holds credentials.
+    work=$(mktemp -d "$DIR/.work.XXXXXX")
+}
+
+cmd_run() {
+    valid_url "${BB_SERVER_URL:-}" || fail 'set BB_SERVER_URL to the address of the bb server'
+    [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || fail 'BB_BACKUP_KEEP must be a number above 0'
+    need_tools
+    start_work
+    local name file count
+    name="bb-server-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+    file="$work/$name"
+    bb server export --out "$file" >/dev/null 2>"$work/export.err" || { cat "$work/export.err" >&2; fail 'the export failed'; }
+    check_copy "$file" || fail 'the new copy does not restore; the older copies stay'
+    mv "$file" "$DIR/$name"
+    count=$(copies | wc -l)
+    if (( count > KEEP )); then
+        copies | head -n "$((count - KEEP))" | while IFS= read -r file; do rm -f "$file"; done
+    fi
+}
+
+cmd_check() {
+    local file="${1:-$(newest)}"
+    [[ -f "$file" ]] || fail 'there is no copy to check'
+    need_tools
+    start_work
+    check_copy "$file" || fail "$file does not restore"
+}
+
+cmd_status() {
+    local file
+    file=$(newest)
+    [[ -n "$file" ]] || fail "there is no copy in $DIR"
+    printf '%s copies, newest %s\n' "$(copies | wc -l | tr -d ' ')" "$(basename "$file")"
+    [[ -n "$(find "$file" -mmin "-$((MAX_AGE_HOURS * 60))")" ]] || fail "the newest copy is older than $MAX_AGE_HOURS hours; read $DIR/log"
+}
+
+cmd_install() {
+    [[ "$(uname -s)" == Darwin ]] || fail 'install works on macOS only; run bb-backup run from a systemd timer or cron'
+    valid_url "${1:-}" || fail 'usage: bb-backup install SERVER_URL'
+    need_tools
+    fdesetup status 2>/dev/null | grep -q 'FileVault is On' || fail 'the disk is not encrypted; turn on FileVault first'
+    mkdir -p "$DIR" "$(dirname "$PLIST")"
+    chmod 700 "$DIR"
+    cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key><array><string>$SELF</string><string>run</string></array>
+    <key>EnvironmentVariables</key><dict>
+        <key>BB_SERVER_URL</key><string>$1</string>
+        <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>23</integer></dict>
+    <key>StandardOutPath</key><string>$DIR/log</string>
+    <key>StandardErrorPath</key><string>$DIR/log</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" || fail 'launchd did not accept the job'
+    printf 'installed. Make the first copy now: launchctl kickstart gui/%s/%s, then bb-backup status\n' "$(id -u)" "$LABEL"
+}
+
+cmd_remove() {
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST"
+    printf 'the daily run is removed. The copies in %s stay.\n' "$DIR"
+}
+
+case "${1:-}" in
+    run) cmd_run ;;
+    check) shift; cmd_check "$@" ;;
+    status) cmd_status ;;
+    install) shift; cmd_install "$@" ;;
+    remove) cmd_remove ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

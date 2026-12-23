@@ -521,6 +521,16 @@ The script installs `bb-app` under `~/.local/share/bb-server` and writes `bb-ser
 
 The shared bb server is also the Tailscale Service `svc:bb`, at `https://bb.<tailnet>.ts.net`. `bb-server-service` does not set this up: the service is configured with `tailscale serve --service=svc:bb`, and the server's `BB_APP_URL` is that address. On every machine, `chezmoi apply` writes this URL to `~/.config/bb/server-url`. It reads the tailnet suffix from `tailscale status`, so no tailnet name is in this repository. fish (`conf.d/bb-server-url.fish`) and `~/.profile` export the URL as `BB_SERVER_URL`, so the standalone `bb` CLI reaches the shared server from any machine on the tailnet. They keep a value that is already set, because bb sets `BB_SERVER_URL` in the shells of its own threads. Without tailscale, the file is not written and the CLI uses its default, `http://127.0.0.1:38886`. Run `chezmoi apply` again if the tailnet changes.
 
+`bb-backup` keeps daily copies of the shared server's data on another machine with an encrypted disk:
+
+```bash
+bb-backup install https://bb.<tailnet>.ts.net   # macOS: each day at 04:23
+bb-backup status                                # fails when the newest copy is older than 30 hours
+bb-backup check                                 # restores the newest copy to a temporary folder and opens its database
+```
+
+Each run restores the new copy before it deletes an old one, and it keeps 14 copies in `~/.local/share/bb-backup`. A copy is not encrypted and holds the credentials of the server. It does not hold thread files or worktrees. The server needs the `serverMove` experiment. When the server requires sign-in, first run `bb access login --code CODE` on the machine that keeps the copies. To restore for real, stop the old server, run `bb server import FILE`, and start the new one. Two running copies of a server would both run its automations.
+
 Verification:
 
 ```bash
