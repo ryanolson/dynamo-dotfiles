@@ -1,7 +1,7 @@
 # Agent instructions review
 
 Status: in progress
-Updated: 2026-11-11
+Updated: 2026-12-22
 
 We want the global agent file (`dot_agents/AGENTS.md`) and the shared skills to match how the agents are actually used, and to follow current Claude and Codex guidance. Agents were ignoring rules the owner had overridden by hand, looping on reviews, and writing too much. This review read the owner's memories, Claude and Codex transcripts, bb prompt history, and the agent files in six repositories, plus current vendor documentation. It is meant to run again on a schedule.
 
@@ -25,6 +25,34 @@ We want the global agent file (`dot_agents/AGENTS.md`) and the shared skills to 
 | `d5f0927` | Loop gaps a Codex review found: moving review range, budget across runs, no push with an open blocker. |
 | `f0a2b77` | Model tiers in `AGENTS.md` with a dated routing table in `ENVIRONMENT.md`. Review table ordered by when. Test-backed findings in `wills-mega-review`. |
 
+## Round of 2026-12-22: Opus 5.6, GPT-6.3 Astra, and rules that stop work
+
+The owner suspected that the instructions slow the agents down. This round read the December transcripts of one host (106 Claude sessions), the bb prompt history, the vendor guides for both models, the tracker's rules, and the guides and skills here. The suspicion holds. The cost came less from the length of the global file than from rules that pointed at things that no longer exist, contradicted each other, or had no end.
+
+**Found**
+
+- The bb command for asking the owner is missing on the current server. Six files required it. One agent reported it as a blocker.
+- One repository's gotchas chapter is 31,000 words, and the rule said to read it before every task. The tracker's rules were fetched 113 times in 27 sessions.
+- `AGENTS.md` and the tracker's rules disagreed on pushing to `main`. Agents raised it with the owner three times.
+- "A README changes with each behavior change" was still here after the owner had it removed elsewhere, so it came back in reviews.
+- `strict-review` treated structure and file size as presumptive blockers. `review-loop` asked for permission at the end of its budget even when the last fix was clean.
+- The routing table named models that the owner no longer uses.
+
+**Changed**
+
+- `WORKFLOWS.md` has one section on asking the owner, with a fallback, and one ordered list for how work lands. Other files point to them.
+- A blocker or major finding must be a failure that supported use can reach. Structure is a suggestion.
+- A long gotchas chapter is searched, not read whole.
+- "Ask before new plans or scope changes" became "ask before a change to what the task delivers", in a commit of its own. The other gates did not change.
+- `simple-english` applies its sentence limits in strict mode only.
+
+**Checked**
+
+- `strict-review`, old against new, on one real change with two defects recorded by an earlier review: two runs each, Opus 5.6 at `high`. All four runs found one of the recorded defects, and the same new one. None reported the other recorded defect, which needs a question with 26 options. Both old runs refused approval over a wrong text label. Both new runs passed the change with two minor findings, each with a failing test. This is one change, so watch the first weeks for missed blockers.
+- Nine questions about the new rules, to a fresh Opus 5.6 and a fresh GPT-6.3 Astra session: both gave the intended answer to eight. On the gotchas chapter, one followed the repository's own file, which still says to read all of it. That file wins, so it needs the same edit.
+
+**Not checked**: Codex transcripts, the memory files, and effort levels on our own tasks. The Claude settings file has `xhigh` as its default and no entry for the 5.6 models.
+
 ## Round of 2026-11-11: Fable 5.2 and the Charter
 
 The environment now targets Fable 5.2 and Opus 5.5. This round read the vendor's prompting guides for both models, the Charter and the standing orders in Linear, and the review skills.
@@ -43,8 +71,8 @@ The environment now targets Fable 5.2 and Opus 5.5. This round read the vendor's
 
 - One host's source checkout was 23 commits behind its remote, so its agents read the rules of 2026-10-25. A host that lags makes every rule change a no-op there. Add `git -C "$(chezmoi source-path)" status -sb` on each host to this review.
 - Effort: the vendor guides start Fable 5.2 at `high` and Opus 5.5 at `medium`, and keep `xhigh` and `max` for measured gains. The owner then set the split: Fable 5.2 at `high` for design, orchestration, review, and rulings, and Opus 5.5 at `high` for implementation, down from `max`. No comparison on our own tasks exists yet. It is an open idea in the tracker.
-- `simple-english` has hard caps on sentence length, which the Fable 5.2 guide says can make prose choppy. A sample of recent book text read well, so the caps stay. Check again after a month of Fable 5.2 text.
-- `strict-review` is about 320 lines, with four lists that overlap and strong emphasis throughout. A model that follows instructions closely can over-flag from it. Compare a trimmed version on a known change before replacing it.
+- `simple-english` has hard caps on sentence length, which the Fable 5.2 guide says can make prose choppy. Changed on 2026-12-22.
+- `strict-review` is about 320 lines, with four lists that overlap and strong emphasis throughout. Compared and replaced on 2026-12-22.
 
 ## Evidence
 
