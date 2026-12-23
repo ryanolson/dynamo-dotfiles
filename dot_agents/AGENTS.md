@@ -25,7 +25,7 @@ Ask before a change to what the task delivers, irreversible actions, unauthorize
 - Treat performance as correctness. Profile before optimizing and measure changes to registered hot paths. Make ordering explicit.
 - Change internal interfaces with their callers. Follow semver for external APIs and preserve exact pins.
 - Update the docs your change makes wrong.
-- Before you code, review, or test, read the book's coding gotchas chapter when it is under about 5,000 words. When it is longer, search it for the areas you touch. Add a lesson for a race or a flaky test only when no entry covers it.
+- The lesson from a race or a flaky test goes in the regression test's doc comment, and nowhere else. Before you change concurrency, a lifecycle, or failure handling, read the book's chapter on that part, and its section of the invariants page if there is one.
 
 ## Procedures
 

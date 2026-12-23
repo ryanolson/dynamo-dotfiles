@@ -18,7 +18,7 @@ Only a correctness, contract, data-safety, security, or measured performance fai
 ## Workflow
 
 1. Set the target. With a diff, a range, or files, review only that. Otherwise compare the branch with its base (`git diff --stat`, then `git diff`).
-2. Search the repo book's "Coding gotchas" chapter, if it has one, for the areas the change touches. Cite the entry in a finding that breaks it.
+2. Read the book's chapter on the part the change touches, and its section of `development/invariants.md` if there is one. Cite the invariant in a finding that breaks it.
 3. Do the three passes below. Trace contracts across files when the change touches a module boundary.
 4. Verify each candidate yourself before you report it. Where you can build and run the code, write the failing test. Where you cannot, trace the path and mark the finding `unreproduced`. Drop what you cannot support either way.
 5. Report.

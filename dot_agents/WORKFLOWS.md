@@ -74,17 +74,21 @@ Every Rust project past its first weeks has an mdBook in `docs/`, modelled on `.
 | Measured numbers, with the command and setup | A chapter under Operations |
 | Rejected designs and negative results | A chapter under Development |
 | A hard lesson ("X breaks when Y") | A test, with a doc comment |
-| A general lesson from a race or a flaky test | The "Coding gotchas" chapter (below) |
+| A rule that several parts of the design must keep together | The chapter on that part, or `development/invariants.md` (below) |
 | Roadmap, plans, rulings not yet built | The project's plan store (below) |
 | Work-in-progress notes, review ledgers, handoffs | The work branch or bb thread storage |
 
 The book keeps only what lasts: no plans, phase or milestone labels, ruling numbers, PR numbers, ticket identifiers, or handoff notes. Code comments and the book never cite `agent-docs/`, because its notes are deleted when their work ships.
 
-**Coding gotchas.** This chapter is a short list of general rules for races and flaky tests. It is not a log of incidents.
+**Lessons and invariants.** The regression test is the record of a race or a flaky test. Its doc comment says which failure it guards and how to make that failure show. Most fixes need nothing more.
 
-- **Reading it:** check its size first (`wc -w`). Under about 5,000 words, read it before you code, review, or test. When it is longer, list its headings (`rg -n '^#' <chapter>`) and read the entries for the areas you touch. In a brief, name the entries that apply.
-- **Adding to it:** first look for an entry that covers the lesson. If one does, sharpen it or leave it alone. If none does, add at most a few lines: the rule, the failure it prevents, and a link to the test that shows it.
-- **Keeping it short:** a chapter past about 5,000 words costs every session more than it gives. Consolidate its entries into general rules, and leave the details in the tests.
+- **No gotchas chapter**, and no other page that every fix adds to. Such a page conflicts in every open PR, grows until nobody reads it, and repeats what the tests already hold.
+- **An invariant** is a rule that several parts of the design must keep together, and that the code in front of you does not show: who owns a block until its copy is proven drained, or what a lost reply means. It goes in the chapter on that part. A system with many of them, such as a distributed runtime, may keep one `development/invariants.md`, ordered by subsystem, so that a reader needs one section and not the page.
+- **When it changes.** Edit an invariant only in the PR that changes the design. A fix that restores one changes no prose. The release documentation pass checks that each one still holds.
+- **A surprising fact about a dependency** (what it does, and what we do because of it) goes in a doc comment where we rely on it, or on the invariants page when several places rely on it.
+- **How to write a test** that waits, races, or counts goes in `development/testing.md`, once, with the test hooks the repository has for it.
+- **In a review,** a missing note is not a finding. A broken invariant is.
+- **An existing gotchas chapter** gets no new entries. Until it is converted, search it for the part you touch.
 
 ### Plans: per-project store
 

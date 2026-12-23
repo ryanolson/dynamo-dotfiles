@@ -41,6 +41,8 @@ The book (`docs/src/`) describes the code as it is, so it must match the code ex
   handoff notes in the book. History belongs in `git`, plans in the project's plan store.
 - **Stale pinned-source claims.** A claim derived from a dependency at a specific revision is
   stale the day that pin moves. Check each such claim against the current pin.
+- **Invariants.** Check each entry of `development/invariants.md` against the code that enforces it.
+  Delete one that nothing enforces any more. Do not add entries from fixed bugs.
 - **Orphans.** A chapter not listed in `SUMMARY.md`, or a link to a chapter that does not exist.
 
 Check `agent-docs/` against the project's plan store, declared in its agent file as

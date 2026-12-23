@@ -46,6 +46,10 @@ The owner suspected that the instructions slow the agents down. This round read 
 - "Ask before new plans or scope changes" became "ask before a change to what the task delivers", in a commit of its own. The other gates did not change.
 - `simple-english` applies its sentence limits in strict mode only.
 
+**Gotchas chapters retired (same day, on the owner's word)**
+
+The owner found the chapters unhelpful, and an update in every PR harmful. The numbers agree: since each chapter was created, 30 of 48 commits touched it in one repository and 269 of 624 in another, and 12 open PRs in the first one edit the same file. The rule is now: the lesson lives in the regression test, an invariant of the design lives in the chapter on that part or in one `invariants.md`, and a fix that restores an invariant changes no prose. An earlier attempt to condense two chapters under a "lose no fact" rule took three review passes and produced wrong rules, so the conversion selects entries and does not merge them.
+
 **Checked**
 
 - `strict-review`, old against new, on one real change with two defects recorded by an earlier review: two runs each, Opus 5.6 at `high`. All four runs found one of the recorded defects, and the same new one. None reported the other recorded defect, which needs a question with 26 options. Both old runs refused approval over a wrong text label. Both new runs passed the change with two minor findings, each with a failing test. This is one change, so watch the first weeks for missed blockers.

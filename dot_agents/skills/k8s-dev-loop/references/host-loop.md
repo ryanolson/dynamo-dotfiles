@@ -54,7 +54,7 @@ Exactly one reconciler may run against the task namespace: the host process or t
 
 ## 3. Run the controller from the host
 
-Build once in the repository checkout, then run with the vCluster kubeconfig. Do not build from a source copy under `/tmp`: a fixture outside its checkout can make repository tooling choose `/` as the build context. Follow the repository's gotchas rule for candidate paths. For gdl, see `docs/src/development/gotchas.md`, "A test must fail with the defect present".
+Build once in the repository checkout, then run with the vCluster kubeconfig. Do not build from a source copy under `/tmp`: a fixture outside its checkout can make repository tooling choose `/` as the build context.
 
 ```bash
 # Rust example; use the repository's quiet-run wrapper on a shared host.

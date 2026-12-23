@@ -13,14 +13,14 @@ Run this only once the feature mostly works and relevant tests pass.
 
 - **Range.** Pin the base commit before the first pass. Each pass reviews `<base>..<current head>`, so it sees the fixes from the passes before it, and gets the earlier rulings.
 - **Reviewer.** A reviewer the user names wins: "fable mega review" means Fable, "codex mega review" means a Codex bb thread. Otherwise use the cross-family row of the "Model routing" table in `ENVIRONMENT.md` for the author's family. Never the model that wrote the code.
-- **Brief.** Give the reviewer the goal, what the change must do, what is out of scope, the earlier rulings, and the entries of the repo book's "Coding gotchas" chapter that apply. A reviewer that does not know the scope reports what lies outside it.
+- **Brief.** Give the reviewer the goal, what the change must do, what is out of scope, the earlier rulings, and the invariants the change must keep. A reviewer that does not know the scope reports what lies outside it.
 - **Rubric.** Use the repository's own review skill when its agent file names one; otherwise the global `strict-review`.
 
 ## Loop
 
 1. Launch a fresh reviewer on the range, in test-backed mode (below) when it can build and run the tests, otherwise read-only. It reports findings in the rubric's format. It never edits implementation files on the implementer's branch, and adds no labels.
 2. Rule on each finding before touching code, as `WORKFLOWS.md` "Validating a claim" says: valid, partially valid, or invalid. Check the severity too: a finding that supported use cannot reach is at most a suggestion, whatever the reviewer called it. A finding that repeats an earlier ruling without new evidence stays ruled.
-3. Fix the valid blocker and major findings that are in scope, each with a test that failed first. Prefer the fix that removes the cause over a guard for the one case. When a race or a flaky test teaches something that no entry of the "Coding gotchas" chapter covers, add it (`WORKFLOWS.md`, "The book"). Fix a minor finding in the same round when the fix is small and local; it starts no pass of its own. Record the other minor findings and out-of-scope suggestions for the next milestone's plan. Simplification ideas are advisory.
+3. Fix the valid blocker and major findings that are in scope, each with a test that failed first. Prefer the fix that removes the cause over a guard for the one case. The lesson from a race or a flaky test goes in that test's doc comment. Fix a minor finding in the same round when the fix is small and local; it starts no pass of its own. Record the other minor findings and out-of-scope suggestions for the next milestone's plan. Simplification ideas are advisory.
 4. Run the relevant tests under a sized `timeout`.
 5. Send the next pass to the same reviewer thread: the new commit range and its own open findings. It re-checks each open finding as well as the new diff, so it does not re-read the code from scratch. Under the Charter, pass 1 uses a free-tier reviewer and a paid reviewer from another family follows when the Charter calls for one; that is a second reviewer thread, kept the same way.
 
