@@ -35,7 +35,7 @@ Shell aliases and Fish functions are not portable commands. Prefer the executabl
 | Check GitHub access and signing configuration | `gh auth status`; `git-signing-status` | Use `gh` for GitHub credentials. Signing status checks configuration, including the fleet agent; a successful commit verifies signing. |
 | Install or update an agent CLI | `iou_claude`, `iou_codex`, `iou_cursor`, `iou_devin`, `iou_antigravity`, `iou_antigravity_acp`, `iou_pi`, `iou_relay`, `iou_q` | These change installed software. Use only for an authorized install or update. See the source README's Updating section. |
 | Run Antigravity (Gemini 4 Argon) as a bb agent | `agy-acp` is the command in the bb agent entry. `iou_antigravity_acp` installs the server it runs. | `iou_antigravity_acp` downloads the server for this platform from the ACP registry and does not sign in. `agy-acp login` signs the server in with Google and needs a person to open the link. The bb entry is bb server state: see "Antigravity in bb" in the source README. New sessions start on `gemini-4-argon-high`. |
-| Install or remove the Codex plugin; list or set its stop-time review gate | `codex-review-gate list [--enabled \| --disabled]`; `codex-review-gate enable\|disable PATH...`; `codex-review-gate disable-all`; `codex-review-gate install\|uninstall` | `list`, `enable`, `disable`, and `disable-all` require the `codex@openai-codex` plugin and `node`. `install` and `uninstall` need `claude` and change installed software; `uninstall` also deletes the gate state. Use `install`, `uninstall`, and `disable-all` only when asked. Leave the gate off unless the user asks; see the Review cadence section of AGENTS.md. |
+| Install or remove the Codex plugin; list or set its stop-time review gate | `codex-review-gate list [--enabled \| --disabled]`; `codex-review-gate enable\|disable PATH...`; `codex-review-gate disable-all`; `codex-review-gate install\|uninstall` | `list`, `enable`, `disable`, and `disable-all` require the `codex@openai-codex` plugin and `node`. `install` and `uninstall` need `claude` and change installed software; `uninstall` also deletes the gate state. Use `install`, `uninstall`, and `disable-all` only when asked. Leave the gate off unless the user asks; see the Review cadence section of `WORKFLOWS.md`. |
 | Update the dotfiles without a terminal | `chezmoi-headless-update` | Changes deployed files and can run install scripts. Use only for an authorized update. A call with no arguments starts the update; `--help` prints the usage. Exit status 0 is complete, 1 is a failed pull with nothing applied, and 2 needs a person. Read the JSON report on stdout. See the source README's Headless update section. |
 
 Fish provides convenience functions such as `cc`, `cx`, `ws`, `wnew`, `wrm`, `wcd`, `as`, and `ast`. `wt cd` is also a Fish function. In other shells, use the executable or change directory to the result of `wt path <name>`.
@@ -44,29 +44,29 @@ The `nosudo` machine class excludes `wt`, `agent-spawn`, `agent-status`, and the
 
 ## Prompting and effort
 
-Keep shared startup instructions for rules that must apply across tasks. Put procedures in the workflow guide, skills, or repository docs. In task briefs, state the outcome, constraints, completion criteria, and evidence needed. Match effort to the difficulty of the task. Use a lower effort for routine work when it meets the criteria.
+Keep shared startup instructions for rules that apply across tasks. Put procedures in the workflow guide, skills, or repository docs. In a task brief, state the outcome, constraints, completion criteria, and evidence needed, and leave the method to the agent.
 
-- [Claude Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2) covers completion, approval boundaries, and delegation.
-- [Claude Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5) covers effort calibration and unattended work.
-- [GPT-6.2 Astra and Sol](https://learn.chatgpt.com/guides/prompting-gpt-6-2-astra) covers effort, acceptance criteria, and lean agent files.
+- [Claude Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6): start at `medium` effort and raise it only for a measured gain. It follows style rules literally, and it can treat a side note or another agent's warning as a rule.
+- [Claude Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2): completion, approval boundaries, and delegation.
+- [GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra): say how to verify the work and when to stop. [Skills and prompts for GPT-6 Astra](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra): short skills, no recipes, no blanket reading lists.
 
 ## Model routing
 
-Updated: 2026-11-11. `WORKFLOWS.md` names tiers; this table maps them to models. A model the user names wins. A row more than four weeks old is stale: say so when you use it. The recurring agent instructions review in the source repository (`agent-docs/agent-instructions-review.md`) refreshes this table.
+Updated: 2026-12-22. This is the only table of models; other guides point here. A model the user names wins. If a named model is gone, use the newest one in the same family and say so.
 
-| Tier | Model | Provider | Effort | Evidence |
+| Work | Model | Provider | Effort | Evidence |
 |---|---|---|---|---|
-| Top, for design, orchestration, review, and rulings on findings | Fable 5.2 | claude-code | high | Owner, 2026-11-11. Effort from the vendor's Fable 5.2 guide; not compared on our tasks. |
-| Top, for implementation | Opus 5.5 | claude-code | high | Owner, 2026-11-11: Opus 5.5 implements at `high`, not `max`. Not compared with Fable 5.2 on our tasks. |
-| Fast | Sonnet 5.5 | claude-code | default | Owner, 2026-10-22: Sonnet, not Opus, for deep research. |
-| Cross-family, for Claude-authored work | Codex `gpt-6.1-sol` | codex, as a bb thread | max, full access | Owner's reviewer choice, 2026-10-23. Owner, 2026-10-25: Sol reviews at max. |
-| Cross-family, for Codex-authored work | Opus 5.5 | claude-code | high | Owner, 2026-10-25: Opus 5.5 reviews at high. |
-| Implementer when Claude capacity runs out | Codex | codex, as a bb thread | high | Owner, 2026-10-18. |
+| Design, hard implementation, orchestration | Opus 5.6 | claude-code, on spark-d only | high | Owner, 2026-12-21: use it heavily, and in place of Opus 5.5 everywhere. |
+| Design and hard implementation, the other half | `gpt-6.3-astra` | codex, as a bb thread | max | Owner, 2026-12-21: use it heavily. The live threads run it at max. |
+| Primary reviewer, for work by either family | Gemini 4 Carbon (`gemini-4-carbon-medium`) | acp-devin, as a bb thread | high | Owner, 2026-12-21. "Medium" is part of the model ID; effort is set apart from it. |
+| Second reviewer, when the change needs one | Opus 5.6 for Codex-authored work; `gpt-6.3-astra` for Claude-authored work | as above | high; max | Owner, 2026-12-21: Opus 5.6, not 5.5, for reviews. |
+| Coordinating threads; writing and revising docs | Sonnet 5.6 | claude-code, on spark-d only | high | Owner, 2026-12-21 and 2026-12-22: the more concise writer. |
+| Lookups, surveys, and mechanical work with a checkable answer | Sonnet 5.6 | claude-code, on spark-d only | medium | Vendor default; not compared on our tasks. |
 
-- Effort is the control for how much a Claude model thinks; an instruction to think less does not work on Fable 5.2. To make a step cheaper or faster, lower its effort. The vendor guides start Fable 5.2 at `high` and Opus 5.5 at `medium`, and keep `xhigh` and `max` for work where a gain was measured. No effort level has been compared on our own tasks yet. Until one is, use the table's levels, and do not raise one without a measurement.
-- A Fable 5.2 thread can stop with a refusal that names a category (`cyber`, `bio`, `frontier_llm`, `reasoning_extraction`). Report the category and continue any permitted work. Ask for a short explanation of the answer.
+- Opus 5.6 and Sonnet 5.6 run on spark-d only (owner, 2026-12-21). Other machines can list a model that their account cannot use. For work that must stay on another machine, use `gpt-6.3-astra` or Opus 5.5 there. To move work, push a branch and start the thread on spark-d.
+- No effort level has been compared on our own tasks. The vendor starts Opus 5.6 at `medium`; the table keeps the owner's `high`. To make a step cheaper or faster, lower its effort: an instruction to think less does not work.
+- A Claude thread can stop with a refusal that names a category (`cyber`, `bio`, `frontier_llm`, `reasoning_extraction`). Report the category and continue any permitted work. For a review of our own communication or security code, say in the brief that the goal is to harden our own system.
 - A change to an instruction file, a skill, or a memory reaches new sessions only. Start a fresh thread to check one.
-- Implementer choice for concurrency-heavy Rust follows the owner's private bake-off of 2026-10-24. Ask before routing that work to a model the table does not name.
 - `phone-a-friend` has no Codex backend. Reach Codex through a bb thread, or the Codex plugin outside bb.
 - Read-only Codex runs fail on hosts where bubblewrap cannot create a network namespace (`bwrap: loopback: Failed RTM_NEWADDR`). Pass the files in the prompt, or run Codex with full access in a disposable worktree.
 
@@ -161,7 +161,7 @@ Codex can discover user skills directly under `~/.agents/skills`. The scaffold a
 2. Inspect target drift with scoped `chezmoi status <target>`. Preserve user edits. Do not run a broad apply to clear unrelated differences.
 3. Edit source files. Keep `.tmpl`, `executable_`, and other chezmoi attributes in source names. For behavior changes, write the failing test before the fix.
 4. Update this capability guide when the user-facing workflow changes. Keep skill references, metadata, and source README consistent.
-5. Run relevant checks under `timeout`, sized as the Bounded test runs section of `AGENTS.md` says. For scripts, use test fixtures rather than real credentials or services where possible.
+5. Run relevant checks under `timeout`, sized as the Bounded test runs section of `WORKFLOWS.md` says. For scripts, use test fixtures rather than real credentials or services where possible.
 6. Preview with `chezmoi diff --recursive <target>...` and `chezmoi apply --dry-run <target>...`. Inspect any scheduled scripts. If using a separate worktree, pass `--source <worktree>` to every chezmoi preview and apply command.
 7. Apply the same explicit targets. Check scoped status, deployed contents, executable modes, and relevant links. For templates, compare against rendered output rather than raw source.
 8. Check discovery and use in fresh Claude and Codex sessions. Distinguish startup context, on-demand file reads, successful commands, and service access.

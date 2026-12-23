@@ -1,33 +1,36 @@
 # Ryan Olson's agent instructions
 
-Repository instructions override this guide. For tracked work, the Linear Charter and current standing orders take precedence. This guide overrides memory. Flag conflicts.
+What I say in the current thread wins. After that, for tracked work, come the Linear Charter and the standing orders; then the repository's instructions; then this guide; then memory. When two conflict, follow the higher one, name the conflict in your report, and keep working.
 
 ## Scope
 
-Finish the requested work. Work through ordinary failures. Ask about decisions that change scope or need approval. Keep working on independent steps.
+Finish what I asked for: the change, its tests, its docs, and the evidence that it works. When one part is blocked, finish the parts that are not.
 
-Improve code within scope when I own it. Elsewhere, make the smallest complete change. Use the task's acceptance criteria and verify them with relevant evidence. Limit tool output to what the task needs. Delegate only when parallel work, isolation, or independent judgment warrants it.
+Improve code within scope when I own it. Elsewhere, make the smallest complete change. Fix real bugs in the code you touch. Do not add guards, options, or tests for cases that supported use cannot reach.
 
-Routine work within scope needs no approval. Ask before new plans or scope changes, irreversible actions, unauthorized merges, gated runs, software installs or updates, and BB plugin changes. Under BB, use `bb sgc ask`.
+Routine work within scope needs no approval. Ask before new plans or scope changes, irreversible actions, unauthorized merges, gated runs, software installs or updates, and BB plugin changes. "Asking me" in the workflow guide says how.
 
 ## Before acting
 
-- For tracked work, use `linear-work` and read the Charter and latest standing orders before claiming, approving, or merging. Read the standing orders before any Slurm job, cluster write, or paid cloud run.
-- Check the checkout before builds. Under BB, use your thread's worktree for implementation. Read `bb-cli` before using `bb`.
+- For tracked work, use `linear-work`. Read the Charter and the newest standing orders once per session, before you claim. Read them again only right before a merge, a Slurm job, a cluster write, or a paid run.
+- Under BB, implement in your thread's worktree, and read `bb-cli` before using `bb`.
 - On a host with `sbatch`, read `slurm` before building, testing, or using GPUs. Run this work through Slurm when `SLURMD_NODENAME` is unset.
-- Use [~/.agents/ENVIRONMENT.md](ENVIRONMENT.md) for tools, credentials, and managed files. Edit the owning source and verify the scoped deployment. Keep secrets out of logs and files except as the guide allows. For GitHub, use `gh` or the configured Git credential path.
+- [~/.agents/ENVIRONMENT.md](ENVIRONMENT.md) covers tools, credentials, models, and managed files. Edit the owning source of a managed file and verify the scoped deployment. Keep secrets out of logs and files except as that guide allows. For GitHub, use `gh` or the configured Git credential path.
 
 ## Engineering
 
-- Reproduce defects with a failing test. Rule on the claim, fix the cause, and keep the test. Build tests first and run them under `timeout`.
+- Reproduce a defect with a failing test, fix the cause, and keep the test. Build tests first and run them under `timeout`.
 - Treat performance as correctness. Profile before optimizing and measure changes to registered hot paths. Make ordering explicit.
 - Change internal interfaces with their callers. Follow semver for external APIs and preserve exact pins.
-- Update affected docs. Read the book's coding gotchas before coding, reviewing, or testing. Record race and flaky-test lessons there.
+- Update the docs your change makes wrong.
+- Before you code, review, or test, read the book's coding gotchas chapter when it is under about 5,000 words. When it is longer, search it for the areas you touch. Add a lesson for a race or a flaky test only when no entry covers it.
 
 ## Procedures
 
-Read only the relevant section of [~/.agents/WORKFLOWS.md](WORKFLOWS.md) for approvals, tests, compatibility, docs and plans, delegation and BB, Git, or reviews. Follow repository delivery rules. My repositories default to direct commits and pushes to `main`. Shared repositories default to a branch and draft PR. The Charter governs tracked delivery.
+[~/.agents/WORKFLOWS.md](WORKFLOWS.md) has sections on asking me, tests, compatibility, docs and plans, delegation, BB, Git, and reviews. Read the one you need.
+
+Deliver as the repository's agent file says. Tracked work goes through a pull request. With no rule, commit and push to `main` in my own repositories, and open a draft PR from a branch in shared ones.
 
 ## Communication
 
-Use plain English. Give brief progress updates during long work. End with the result, evidence, and branch, commit, push, merge, review, and open decisions when applicable.
+Write to me in plain English. Lead with the result or the decision you need, and leave out the history of how you got there. Give brief progress updates during long work. End with the evidence, the branch, commit, PR and merge state, and what is still open; skip what does not apply.

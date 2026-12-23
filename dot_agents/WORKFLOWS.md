@@ -1,65 +1,68 @@
 # Agent workflows
 
-Use the section that applies to the current task. [AGENTS.md](AGENTS.md) gives the rules and tells you when to read this guide.
+Read the section that applies to the current task. [AGENTS.md](AGENTS.md) holds the rules that always apply.
 
 ## Working agreements
 
-Check `git worktree list` before touching a build directory or virtual environment. For command discovery, the relevant help is the deliverable. List changes beyond the request in the recap and PR description.
-
 Within scope you may read, build, test, measure, commit, push your branch, open a PR in my repositories, and file follow-ups. Ask before starting an initiative or project, expanding scope, merging without authorization, doing irreversible work outside your worktree and branches, running work gated by standing orders, installing or updating software, or changing BB plugin settings.
+
+Check `git worktree list` before touching a build directory or virtual environment. List changes beyond the request in the recap and PR description.
 
 Sort ordered map output or use an ordered collection. Compare sets as sets. Run a new test that depends on map iteration order 50 times. Use the `hot-paths` skill to register profiled hot paths and add guard benchmarks. Report before and after numbers for changes to registered paths.
 
-Use plain language and keep Markdown paragraphs and list items on single lines. Use `file_path:line_number` references and diagrams for multi-component behavior. Skip emojis. End the work with the branch and HEAD, commit and push result, merge and mirror result, review passes and record, and open decisions. Report token use when the tool shows it.
+Keep Markdown paragraphs and list items on single lines. Use `file_path:line_number` references, and a diagram for behavior that spans components. Skip emojis.
 
 ### Long Codex workstreams
 
-Keep one thread per outcome. State the outcome, constraints, and completion criteria up front. Keep decisions and evidence in the project's usual records so you can recover details after compaction.
+Keep one thread per outcome. State the outcome, constraints, and completion criteria up front, and keep decisions and evidence in the project's usual records so they survive compaction. Let Codex compact automatically. If a long thread still serves the same outcome, use `/compact` in Codex or `bb thread compact <id>` when the BB thread is idle.
 
-Let Codex compact automatically. If a long thread still serves the same outcome, use `/compact` in Codex or `bb thread compact <id>` when the BB thread is idle. Start a separate thread for independent work.
+## Asking me
 
-See [OpenAI's Codex best practices](https://learn.chatgpt.com/guides/best-practices#organize-long-running-chats).
+Ask only what I alone can decide: a change to what the task delivers, a gate in `AGENTS.md`, or a choice with a real trade-off that no rule settles. Make every other choice yourself and mention it in your report.
+
+- Ask one decision at a time. Describe the situation in plain words, without ticket numbers or code names, then list the outcomes with your recommendation first and what each one costs.
+- Ask as soon as you know you need the answer, then keep working on everything that does not depend on it.
+- Under BB, use `bb sgc ask` when `bb sgc --help` works: add a label for the project, and `--issue` when a ticket covers the work. When the command is missing, ask in your own thread as the last thing in your message, or in the bb question dialog when I am in the thread. Do not search for another channel, and do not treat the missing command as a blocker.
+- Never answer a bb question or interaction on my behalf.
+- An approval covers the action it names, not the next one like it.
+
+When I ask for status, say what is done, what is running, and what waits on me, in that order.
 
 ## Validating a claim
 
-**Write the test first, then rule, then fix.** This applies to review findings, bug reports, hypotheses about behavior, and "I think X is broken" of any kind. A claim confirmed by reading code is an opinion; a claim confirmed by a failing test is a fact, and the same test proves the fix.
+**Test first, then rule, then fix.** This applies to review findings, bug reports, and any "I think X is broken". Reading code gives an opinion; a failing test gives a fact, and the same test proves the fix.
 
-1. **Write a test that fails** for the reason the claim says it should. If it passes, the claim is wrong — or the test does not exercise what the claim is about, which is worth knowing first.
-2. **If it cannot be tested, make it testable.** A defect no test can reach usually means the seam is in the wrong place. Add the accessor, extract the pure function, split the type. That change is part of the fix, not a detour. Prefer additive, behavior-preserving changes so the failing test is unambiguously about the defect.
-3. **Rule on the claim**: *valid*, *partially valid* (the defect is real but the described mechanism is wrong — spell out the correction), or *invalid*. An external reviewer being mistaken is an ordinary outcome.
-4. **Only then fix it**, and keep the test.
+1. **Write a test that fails** for the reason the claim gives. If it passes, the claim is wrong, or the test misses what the claim is about.
+2. **If it cannot be tested, make it testable**: add the accessor, extract the pure function, split the type. That change is part of the fix. Keep it additive, so the failing test is about the defect.
+3. **Rule on the claim**: *valid*, *partially valid* (the defect is real but the mechanism is not the one described; say which it is), or *invalid*. A mistaken reviewer is an ordinary outcome.
+4. **Fix the actual mechanism**, and keep the test.
 
-The order is about evidence, not about stopping — validating and fixing in one pass is the normal case. Inside approved work, choose between valid remedies yourself. Ask only when the finding changes the approved scope or design, or the fix is far larger than the defect.
+Do all four in one pass. Choose between valid remedies yourself. Ask only when the finding changes the approved scope or design, or the fix is far larger than the defect.
 
-Where validation genuinely lands before the fix, mark failing assertions `#[ignore = "<finding>: <why it fails>"]` rather than leaving the suite red or deleting the evidence, and keep passing control tests live — they are what prove the failing ones are not tautological. But be honest: **an ignored test enforces nothing.** Removing the ignore is the first step of the fix, not a cleanup afterwards.
-
-Fixing the described mechanism rather than the actual one leaves the defect in place behind a passing test. That is worse than not having looked.
+When validation must land before the fix, mark the failing assertion `#[ignore = "<finding>: <why it fails>"]` and keep the passing control tests live. An ignored test enforces nothing, so removing the ignore is the first step of the fix.
 
 ## Bounded test runs
 
-Always run tests under a coreutils `timeout`, sized to the run: two to three times the last measured time of the same target, rounded up to the next minute. Build first (`cargo test --no-run`) so the limit does not have to cover compilation. Keep measured times in agent memory or the repo's agent file, not in this file. With no measurement yet, start at `timeout 300` for a targeted run and `timeout 900` for a workspace, then tighten.
+Run tests under a coreutils `timeout` of two to three times the last measured time of the same target, rounded up to the next minute. Build first (`cargo test --no-run`) so the limit does not cover compilation. With no measurement yet, start at `timeout 300` for a targeted run and `timeout 900` for a workspace, then tighten. A hung test hangs the whole runner without a message, and a tight limit shows it at once.
 
-The reason is not slow tests — a hung test hangs the entire runner, silently, and the sessions most likely to hang one are exactly the adversarial sessions that mutate timeout and deadline code on purpose. A tight limit shows a hang at once; a large fixed one hides it.
-
-On exit 124, suspect the newest test or the mutation just applied, and re-run the suspect binary with `--test-threads=1 --nocapture` under a short timeout to name the hang. When a target gets slower, find the cause before you raise its limit.
+On exit 124, suspect the newest test or change. Re-run that binary with `--test-threads=1 --nocapture` under a short timeout to name the hang. When a target gets slower, find the cause before you raise its limit.
 
 ## Compatibility policy
 
-**While every caller lives inside the workspace**, the compiler can find all of them, so write no code that exists to keep an old caller working. Change an interface and delete the old form; change the callers. No second entry point, forwarding wrapper, re-export, or type alias for the old name.
-
-Never name a thing `legacy`, `old`, `v1`, `compat`, `deprecated`, or `_unused`. Such a name asserts that two forms exist when only one must. Delete the thing, or delete the prefix and merge it with the live form. Two spellings of one rule drift apart — that is how a `legacy` shard derivation and a `serving` one came to disagree on an expert-count check.
+**While every caller lives inside the workspace**, change an interface and its callers together and delete the old form: no second entry point, forwarding wrapper, re-export, or type alias. Never name a thing `legacy`, `old`, `v1`, `compat`, `deprecated`, or `_unused`. Two spellings of one rule drift apart.
 
 Keep code a design document names as deliberately unwired, and say where that document is.
 
-**Once a crate is published or has external consumers this inverts, and semver discipline wins.** Breaking changes need a version bump; `=` pins are load-bearing and must not be relaxed to carets; new trait methods need default implementations, because a bare one breaks every out-of-tree impl; removing a public item is a major bump. When in doubt about which regime applies, check whether anything outside the workspace can name the symbol.
+**Once a crate is published or has external consumers, semver discipline wins.** Breaking changes need a version bump. `=` pins are load-bearing and stay exact. New trait methods need default implementations, because a bare one breaks every out-of-tree impl. Removing a public item is a major bump. To tell which regime applies, check whether anything outside the workspace can name the symbol.
 
 ## Documentation
 
-- **Every change leaves the documentation it touches consistent with the code**: README, module docs, doc comments, examples, file trees, build and run commands. Remove references to symbols you deleted or renamed.
-- **Every release gets a fresh documentation pass** over the whole codebase with the `docs-sweep` skill, fixing the rows rather than only reporting them. It catches the drift no single change owned.
-- **Comments say why**: the decision and the failure it avoids. A comment that restates the code is noise. History belongs in `git`.
-- **Public items another crate or package uses carry a short doc comment**, because that reader cannot see the code: one summary line, then errors, panics, safety, or an example only where the signature does not make them obvious. Internal items get a comment only when the reason is not obvious.
-- Write the book, READMEs, comments, commit messages, and PR and issue descriptions with the `simple-english` skill. Not conversation.
+- **Fix what your change makes wrong**: docs, doc comments, examples, and commands. Remove references to symbols you deleted or renamed. A change that makes nothing wrong needs no docs edit.
+- **A README changes only when the pitch, the install steps, or the quick start change.** Everything else goes in the book. Do not ask for a README update in a review for any other reason.
+- **Every release gets one documentation pass** with the `docs-sweep` skill, which fixes the rows it finds.
+- **Comments say why**: the decision and the failure it avoids. History belongs in `git`.
+- **Public items another crate or package uses carry a short doc comment**: one summary line, then errors, panics, safety, or an example only where the signature does not make them obvious.
+- Use the `simple-english` skill for the book, READMEs, commit messages, and PR and issue descriptions.
 
 ### The book
 
@@ -70,77 +73,75 @@ Every Rust project past its first weeks has an mdBook in `docs/`, modelled on `.
 | How a subsystem works, and why, with the rejected alternative | A book chapter |
 | Measured numbers, with the command and setup | A chapter under Operations |
 | Rejected designs and negative results | A chapter under Development |
-| A hard lesson ("X breaks when Y") | A test; its doc comment can be long. A race or a flaky test also adds its distilled lesson to the "Coding gotchas" chapter (below) |
+| A hard lesson ("X breaks when Y") | A test, with a doc comment |
+| A general lesson from a race or a flaky test | The "Coding gotchas" chapter (below) |
 | Roadmap, plans, rulings not yet built | The project's plan store (below) |
 | Work-in-progress notes, review ledgers, handoffs | The work branch or bb thread storage |
 
-The book keeps only what lasts, and its main chapters stay lean: detail worth keeping that the main prose does not need goes in an appendix. No plans, phase or milestone labels, ruling numbers, PR numbers, ticket identifiers, or handoff notes. Each behavior change updates the chapters that describe it and the top-level README, which stays short and points into the book. Code comments and the book never cite `agent-docs/`: its notes are deleted when their work ships.
+The book keeps only what lasts: no plans, phase or milestone labels, ruling numbers, PR numbers, ticket identifiers, or handoff notes. Code comments and the book never cite `agent-docs/`, because its notes are deleted when their work ships.
 
-**Coding gotchas.** Every book has a "Coding gotchas" chapter under Development. For every race condition or flaky test you find, add an entry, or update the entry that already covers it. An entry holds the rule, the failure it prevents, how to test for it, and a link to one test that shows it. Distill the lesson; do not list incidents, and a new case of a known lesson sharpens that entry. If the chapter is missing, the first lesson creates it, links it in `SUMMARY.md`, and points to it from the repo's agent file. Read it before you code, review, or test in that repo, and name it in every brief that spawns a coder, reviewer, or test runner there. A race or flaky-test fix is not done until its lesson is in the chapter.
+**Coding gotchas.** This chapter is a short list of general rules for races and flaky tests. It is not a log of incidents.
+
+- **Reading it:** check its size first (`wc -w`). Under about 5,000 words, read it before you code, review, or test. When it is longer, list its headings (`rg -n '^#' <chapter>`) and read the entries for the areas you touch. In a brief, name the entries that apply.
+- **Adding to it:** first look for an entry that covers the lesson. If one does, sharpen it or leave it alone. If none does, add at most a few lines: the rule, the failure it prevents, and a link to the test that shows it.
+- **Keeping it short:** a chapter past about 5,000 words costs every session more than it gives. Consolidate its entries into general rules, and leave the details in the tests.
 
 ### Plans: per-project store
 
 Each project's agent file declares `Plans: agent-docs` or `Plans: Linear`. With no declaration, use `agent-docs`.
 
-**`Plans: agent-docs`** — `agent-docs/` on `main` is the roadmap and decision record, and a fresh agent must be able to read it in one pass:
+**`Plans: agent-docs`**: `agent-docs/` on `main` is the roadmap and decision record, and a fresh agent must be able to read it in one pass.
 
 - `agent-docs/README.md` lists every live note with a one-line status.
-- Each note opens with `Status:` (planned, in progress, done, superseded) and `Updated: YYYY-MM-DD`, kept current. The top is the current design, rewritten in place. A superseded ruling keeps its reasoning in a dated addendum at the bottom, and the current design above changes in the same edit.
-- Consolidate when a reader would have to replay addenda to learn the current design, or past about 500 lines: fold the addenda in and move rejected alternatives to the book.
-- When a note's work ships, move its lasting parts into the book and delete the note.
+- Each note opens with `Status:` (planned, in progress, done, superseded) and `Updated: YYYY-MM-DD`. The top is the current design, rewritten in place; a superseded ruling keeps its reasoning in a dated addendum at the bottom.
+- Past about 500 lines, fold the addenda in and move rejected alternatives to the book. When a note's work ships, move its lasting parts into the book and delete the note.
 - Review records, resume prompts, scoreboards, and session notes do not go on `main`.
 - A public mirror publishes `agent-docs/`: no personal data, colleague names or images, internal hostnames, or credentials.
 
-**`Plans: Linear`** — plans, remaining work, and rulings not yet built live in Linear (`linear-work` skill); a ruling goes verbatim into the ticket that builds it. `agent-docs/` is scratch on a work branch and never merges: before merge, move the lasting parts into the book, file the rest in Linear, and delete it. Never write the tracker's team name, ticket identifiers, or Linear URLs into a repository's files, a branch name, or a commit, because `main` reaches public mirrors. A PR title or body in my own repositories may name its ticket.
+**`Plans: Linear`**: plans, remaining work, and rulings not yet built live in Linear (`linear-work` skill). `agent-docs/` is scratch on a work branch and never merges: before merge, move the lasting parts into the book, file the rest in Linear, and delete it. Never write the tracker's team name, ticket identifiers, or Linear URLs into a repository's files, a branch name, or a commit, because `main` reaches public mirrors. A PR title or body in my own repositories may name its ticket.
 
-I set each project's priority. There are no token budgets now: report your token use in the closing comment when the tool shows it.
+I set each project's priority.
 
 ## Subagents, workflows, and model choice
 
-Match the model tier to the *kind of thinking* the step needs, not to how important the overall task feels. A workflow that runs every stage on the top tier is not more correct, only slower. This file names tiers, not models, because the best model changes with each release.
+The "Model routing" table in `~/.agents/ENVIRONMENT.md` maps kinds of work to models, providers, hosts, and effort. A model I name wins.
 
-| Tier | For |
-|---|---|
-| **Top** | Load-bearing reasoning and hard implementation: judging whether an invariant holds, designing a type that makes an invalid state unrepresentable, tracing a lifecycle across modules, deciding whether a finding is real, orchestrating a milestone. |
-| **Fast** | Bounded work with a checkable answer: does anything call this function, does this parse, mechanical refactors, running a suite and reporting failures, writing a test for a behavior already characterized. Also deep research and web surveys. |
-| **Cross-family** | Adversarial review and second opinions: a model from a different vendor than the author's. |
+- **A reviewer or verifier never runs the model that produced the work.** A model that shares the author's blind spots agrees for the same wrong reason.
+- **Use a top model when the judgment could go either way**, and a fast one for a step with one checkable answer, however important the task is.
 
-The "Model routing" table in `~/.agents/ENVIRONMENT.md` maps each tier to the current model, provider, and effort. A model I name wins. When a row is more than four weeks old, say so when you use it.
+**Delegation costs more than it looks.** A child starts with only your brief, you see only its summary, and one that builds takes 30 to 100 GB of disk and a thread slot. Do the work yourself when it is a few tool calls or a check you can run inline. Delegate when the work is independent and can run in parallel, when it needs its own worktree or another model family, or when it would fill your context with files you do not need to keep.
 
-Two rules matter more than the table:
-
-- **An adversarial stage must not run the model that produced the claim.** A verifier sharing the author's blind spots agrees for the same wrong reason. The disagreement is the signal.
-- **Escalate on ambiguity, not on stakes.** A step with one checkable answer is answered correctly and faster by a smaller model. Reach for the top tier when the judgment could reasonably go either way.
-
-**Delegation costs more than it looks.** A child thread or a subagent starts with only your brief, and you see only its summary. Each one pays for its own context, and a child thread that builds also takes 30 to 100 GB of disk and one of the host's thread slots. Do the work yourself when it is a few tool calls, a lookup whose target you know, or a check you can run inline. Delegate when the work is independent and can run in parallel, when it needs its own worktree or another model family, or when it would fill your context with files you do not need to keep.
-
-**How to delegate depends on bb.**
-
-- **Under bb:** delegated work that edits code, runs long, needs its own worktree, or needs another model family (a Codex reviewer, a Kimi or Gemini implementer) goes to a child thread (`bb thread spawn`; read the `bb-cli` skill). The owner can see, steer, and resume a child; they cannot see an in-process subagent. Keep in-process subagents for short read-only lookups and searches whose result you need in this turn.
+- **Under bb:** work that edits code, runs long, or needs its own worktree or another model family goes to a child thread (`bb thread spawn`; read the `bb-cli` skill), because I can see, steer, and resume it. Keep in-process subagents for short read-only lookups.
 - **Outside bb:** use in-process subagents and workflows. Get another model family through `phone-a-friend` or the Codex plugin.
 
-Carry design rulings in the stage brief. An implementation agent re-litigating a settled decision mid-stage is the failure mode briefs exist to prevent. A brief states the goal, what is already ruled out, the files to read, and the form of the answer. It points to the repository's agent file rather than pasting it, and adds only what the file does not say: the settled rulings, the scope, and whether to push.
+A brief states the goal, what is already decided or ruled out, the files to read, the scope, whether to push, and the form of the answer. It points to the repository's agent file and does not paste it.
 
 ## Running under bb
 
 Most of my agent work runs as bb threads (`BB_THREAD_ID`, `BB_PROJECT_ID` set). Read the `bb-cli` skill before using `bb`.
 
 - A thread's worktree is under `~/.bb-machines/<host>/plugins/environment-git-worktree/host-data/worktrees/`, and `thread-storage/<thread>` is its scratch space. Other threads build on the same machine at the same time: use your own `CARGO_TARGET_DIR` for scratch copies, and never kill a process you did not start.
-- A child thread reports back to its parent with full detail, so the parent does not have to relearn it. The parent decides; a disagreement the parent cannot settle goes to me.
-- Questions for me go through `bb sgc ask`. Give one scenario and list the outcomes with your recommendation first. Add a label for the project, and `--issue` when a ticket covers the work. Never answer a bb question or interaction on my behalf.
-- The standing orders give each host's thread limit. Check `bb thread count --by host --status active` before you spawn, and pass `--machine`.
-- When a thread's work is done, or parked behind a hold, clean up its disk before it is archived: delete the `target/` directories that carry cargo's `CACHEDIR.TAG` in its worktree and in any `/tmp` copies it made, and stop any kind cluster or container it started. Report what you removed and how many GB it freed. bb tears down a worktree 5 minutes after its last thread is archived, but not `/tmp` copies, clusters, containers, personal workspaces, or project checkouts. A parent measures a child's worktree and targets, cleans them, then archives it; offer to archive your own. Never delete source, uncommitted changes, or branches; leave the worktree itself to bb, not `git worktree remove`.
+- A child thread reports to its parent, and the parent decides. A disagreement the parent cannot settle goes to me.
+- Check `bb thread count --by host --status active` before you spawn, and pass `--machine`. The standing orders give each host's thread limit.
+- When a thread's work is done or parked, clean up its disk before it is archived: delete the `target/` directories that carry cargo's `CACHEDIR.TAG` in its worktree and in any `/tmp` copies it made, and stop any kind cluster or container it started. bb tears down a worktree 5 minutes after its last thread is archived, but not `/tmp` copies, clusters, containers, personal workspaces, or project checkouts. A parent cleans a child's worktree, then archives the child; offer to archive your own, and do it when I say so. Never delete source, uncommitted changes, or branches; leave the worktree itself to bb, not `git worktree remove`.
 - bb may set `GH_TOKEN` to a token that cannot write pull requests. When `gh` fails with "Resource not accessible by personal access token", run it as `env -u GH_TOKEN -u GITHUB_TOKEN gh ...` so it uses its own login.
 
 ## Git and GitHub
 
-**`gh` is the only GitHub credential.** Never set, read, export, or suggest `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_PAT`, or any personal access token, and never write one into a file, an env file, a CI variable, or a shell profile. If `gh auth status` fails, stop and ask me to run `gh auth login` — do not work around it. Git reaches GitHub over SSH through the 1Password agent, or through `gh`'s own credential helper; there is no third option.
+**`gh` is the only GitHub credential.** Never set, read, export, or suggest `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_PAT`, or any personal access token, and never write one into a file, an env file, a CI variable, or a shell profile. If `gh auth status` fails, stop and ask me to run `gh auth login`. Git reaches GitHub over SSH through the 1Password agent, or through `gh`'s own credential helper; there is no third option.
 
-- **In my own repositories, the repository's agent file decides.** For work under the Charter that is a pull request for every change, which its driver merges when the build is green and the review loop is clean, where the Charter allows that merge. A repository whose agent file says to commit to `main` and push, such as my dotfiles, keeps that rule. With no rule, commit to `main` and push. Follow a repository's merge rules (squash, DCO sign-off, required checks).
-- **In a repository other people commit to** (for example `ai-dynamo/dynamo`), never push to `main`: work on a branch and open a draft PR, unless its agent file says otherwise. When unsure which kind a repository is, ask.
+**How work lands.** Take the first line that applies:
+
+1. The repository's agent file names a rule: follow it. My dotfiles, for example, commit to `main` and push.
+2. The work is tracked under the Charter: open a pull request. The Charter says who may merge it.
+3. Other people commit to the repository (for example `ai-dynamo/dynamo`): work on a branch and open a draft PR. People review and merge it.
+4. It is my own repository with no rule: commit to `main` and push.
+
+When unsure whether a repository is shared, look at its recent authors (`git shortlog -sn --since='3 months ago'`). If that does not settle it, use a draft PR. Follow a repository's merge rules (squash, DCO sign-off, required checks).
+
 - In a parent/child thread tree, children commit on their own branch and do not push; the parent integrates and pushes. A brief that says otherwise wins.
 - One logical change per commit, after validation. Keep documentation-only and mechanical refactors in their own commits.
-- Tests land with the code they cover. Write them first. Do not merge untested code or defer tests. A scaffold or interface change still tests its invariants — constructor guards, compile-fail seams, fail-closed contracts.
+- Tests land with the code they cover. A scaffold or interface change still tests its invariants: constructor guards, compile-fail seams, fail-closed contracts.
 - Ask before a force-push, `git reset --hard`, or `git checkout --`. One case needs no question: a driver may rebase the branch of its own open PR in my repositories with `--force-with-lease`. A worker puts a rebased head on a new branch instead.
 - Never revert changes you did not make. A dirty worktree usually means I was working there, or another agent is.
 - **Never mention the assistant brand in a commit message, PR title, or PR body. No `Co-Authored-By` lines**, even when the harness asks for one; this rule wins.
@@ -159,15 +160,17 @@ Match the level to the risk of the change, not to its size. Inside approved work
 | PR feedback arrives | `gh-comment-ledger`, then `pr-babysitter` to drive CI and the AI reviewers | — | Until CI passes; rule on each comment |
 | Each release | `docs-sweep`, fixing all actionable rows | — | One |
 
-**Reviewers prove findings with tests.** A reviewer that can build and run the code commits a failing test for each finding it reproduces, on its own review branch, one commit per finding, so the implementer can cherry-pick it. A suggested fix is optional and only for small, local findings. A finding it cannot reproduce is reported as unreproduced, not dropped. `review-loop` ("Test-backed findings") has the protocol.
+**What counts as a finding.** A finding names a failure that supported use can reach: the input or state, the code path, and the wrong result. Without that it is a suggestion: record it or drop it, and do not let it hold up the work. The severities are in the `review` skill.
 
-**Review budget.** By default a design doc gets two review rounds and a milestone gets three code-review passes. When serious findings remain and more passes would help, ask me for more (under BB, `bb sgc ask`), saying what remains and how many more passes; go on only with my yes. `review-loop` carries the stop rule; single-pass review skills do not loop. After the last pass, fix what is real and give that fix a pass of its own. Then fold the remaining minor findings into the next milestone's plan, and stop. Report a run that still finds serious problems instead of starting another pass: repeated passes over-engineer the code more often than they find defects.
+**What to fix.** Fix every valid blocker and major finding in scope, without asking. Ask me only when the fix needs a redesign, costs a major performance regression, or changes scope. Fold minor findings into the next plan.
 
-**Vendor reviews or ours.** Our skills carry these rules: the finding threshold, compatibility policy, hot-path registers, file growth, and test-first validation. The vendor reviews do not know them, so use ours wherever those rules matter, and for every plan or design review. Use a vendor review for what it does better:
+**When to stop.** Stop at the first pass with no new valid blocker or major finding, and deliver. At the end of the budget, fix what is real, have a narrow pass check only that fix, and deliver when it is clean. Ask me for more passes only when a blocker or major finding is still open after that; say what remains and why the fixes are not converging. Repeated passes over-engineer code more often than they find defects.
+
+**Vendor reviews or ours.** Ours carry the finding threshold, compatibility policy, hot-path registers, and test-first validation, so use them where those rules matter and for every plan or design. Use a vendor review for what it does better:
 
 - The built-in `/code-review`: small, local changes, at low effort. `--fix` only for mechanical findings.
 - `/code-review ultra`: it reproduces each finding in a cloud sandbox, at a cost per run that depends on the machine's account (`ENVIRONMENT.md`, "Accounts by machine"). Only for the highest-stakes change before merge, after our review, and only when I agree.
 - `/security-review`: a change at a trust boundary, such as authentication, secrets, or parsing untrusted input.
 - `@codex review` on a PR in a team repository: an automatic cross-family check of serious issues. Triage its comments with `gh-comment-ledger`.
 
-Treat AI review comments as adversarial claims, never as presumptions of correctness. Adjudicate each against the actual contract and code path before changing anything, and do not add guards, validation, or fallback behavior merely to satisfy a reviewer.
+An AI review comment is a claim to check, never presumed correct. Do not add guards, validation, or fallback behavior only to satisfy a reviewer.
