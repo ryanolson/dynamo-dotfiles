@@ -794,16 +794,14 @@ esac
     FAKE_BB = """#!/bin/sh
 echo "$*" >> "$HOME/bb.log"
 case "$1 $2" in
-    "settings show")
-        [ -e "$HOME/bb-down" ] && exit 1
-        printf '{"serverAccess": {"effectiveUrl": "%s"}}' "$(cat "$HOME/bb-url" 2>/dev/null || echo https://bb.example)" ;;
-    "machine list") cat "$HOME/bb-hosts.json" 2>/dev/null || echo '[]' ;;
+    "machine list") [ -e "$HOME/bb-down" ] && exit 1; cat "$HOME/bb-hosts.json" 2>/dev/null || echo '[]' ;;
     "machine create")
-        printf 'On macOS or Linux, run:\\ncurl -sSL --fail-with-body -H '"'"'X-BB-Enrollment: SECRETBBTOKEN'"'"' '"'"'http://127.0.0.1:38900/install.sh'"'"' | sh\\nThis command expires at 1:08:49 PM.\\nFollowing machine host_test1\\n' >&2
+        printf 'On macOS or Linux, run:\\ncurl -sSL --fail-with-body -H '"'"'X-BB-Enrollment: SECRETBBTOKEN'"'"' '"'"'%s/install.sh'"'"' | sh\\nThis command expires at 1:08:49 PM.\\nFollowing machine host_test1\\n' "$(cat "$HOME/bb-url" 2>/dev/null || echo https://bb.example)" >&2
         [ -e "$HOME/bb-create-fails" ] && exit 1
         sleep 1; exit 0 ;;
     "machine provider-cli") echo '{"claude-code": {"installed": true, "currentVersion": "2.1.0", "installAction": {"command": "x"}}, "pi": {"installed": false, "currentVersion": null}}' ;;
-    "machine rename"|"machine remove"|"machine show") exit 0 ;;
+    "machine rename") [ ! -e "$HOME/bb-rename-fails" ] ;;
+    "machine remove"|"machine show") exit 0 ;;
     *) echo "unexpected bb $*" >&2; exit 99 ;;
 esac
 """
@@ -998,14 +996,33 @@ echo "gh: no clone" >&2; exit 1
         self.assertIn('pi: not installed', result.stderr)
         self.assertNotIn('installAction', result.stdout + result.stderr)
 
-    def test_onboard_does_not_create_a_bb_machine_when_the_tunnel_does_not_answer(self):
+    def assert_no_bb_enrollment(self, result, message):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertIn('machine remove host_test1 --yes', self.bb_calls())
+        self.assertFalse([1 for _, stdin in self.ssh_calls() if 'X-BB-Enrollment' in stdin])
+        self.assertNotIn('SECRETBBTOKEN', result.stdout + result.stderr)
+
+    def test_onboard_does_not_enroll_in_bb_when_the_tunnel_does_not_answer(self):
         self.onboard_setup()
         self.bb_tunnel()
         (self.home / 'probe-code').write_text('000')
+        self.assert_no_bb_enrollment(self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env), 'through the fleet tunnel')
+
+    def test_onboard_of_an_enrolled_machine_installs_the_timer_again(self):
+        self.onboard_setup()
+        (self.home / 'enrolled').write_text('')
+        result = self.fleet('onboard', 'ubuntu@box.example', 'box', '--no-bb', **self.onboard_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len([1 for _, stdin in self.ssh_calls() if 'fleet timer install' in stdin]), 1)
+        self.assertFalse([1 for _, stdin in self.ssh_calls() if '--token' in stdin])
+
+    def test_onboard_reports_a_bb_machine_without_its_name(self):
+        self.onboard_setup()
+        (self.home / 'bb-rename-fails').write_text('')
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('tunnel', result.stderr)
-        self.assertFalse([c for c in self.bb_calls() if c.startswith('machine create')])
+        self.assertIn('bb machine rename host_test1 box', result.stderr)
 
     def test_onboard_removes_the_pending_bb_machine_when_enrollment_fails(self):
         self.onboard_setup()
@@ -1022,7 +1039,7 @@ echo "gh: no clone" >&2; exit 1
         (self.home / 'bb-hosts.json').write_text(json.dumps([{'id': 'host_x', 'name': 'box', 'status': 'connected'}]))
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.bb_calls(), ['settings show --json', 'machine list --json'])
+        self.assertEqual(set(self.bb_calls()), {'machine list --json'})
         self.assertFalse([1 for _, stdin in self.ssh_calls() if 'tunnel add bb' in stdin])
 
     def test_onboard_adds_the_machine_to_bb_at_its_own_address(self):
@@ -1034,26 +1051,23 @@ echo "gh: no clone" >&2; exit 1
         self.assertFalse([x for x in scripts if 'tunnel add' in x])
         self.assertIn('machine rename host_test1 box', self.bb_calls())
 
-    def test_onboard_makes_no_bb_machine_when_the_host_cannot_reach_bb(self):
+    def test_onboard_does_not_enroll_in_bb_when_the_host_cannot_reach_it(self):
         self.onboard_setup()
         (self.home / 'probe-code').write_text('000')
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('does not reach bb at https://bb.example', result.stderr)
+        self.assert_no_bb_enrollment(result, 'does not reach bb at https://bb.example')
         self.assertIn('--no-bb', result.stderr)
-        self.assertFalse([c for c in self.bb_calls() if c.startswith('machine create')])
+        for url, message in (('http://127.0.0.1:38900', 'no "bb" tunnel'), ('https://x$(id)', 'no address that fleet can check')):
+            (self.home / 'bb-url').write_text(url)
+            self.assert_no_bb_enrollment(self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env), message)
 
     def test_onboard_checks_bb_before_it_touches_the_host(self):
         self.onboard_setup()
-        cases = [('bb-url', 'http://127.0.0.1:38900', 'no "bb" tunnel'), ('bb-url', "https://x/'; id #", 'machine address'),
-                 ('bb-down', '', 'machine address')]
-        for name, text, message in cases:
-            with self.subTest(text):
-                (self.home / name).write_text(text)
-                result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-                self.assertEqual(self.ssh_calls(), [])
+        (self.home / 'bb-down').write_text('')
+        result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('bb does not answer', result.stderr)
+        self.assertEqual(self.ssh_calls(), [])
         (self.home / 'bb.log').unlink()
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', '--no-bb', **self.onboard_env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1450,13 +1464,14 @@ if a[:2] == ['ca', 'revoke']:
 import json, os, sys
 from pathlib import Path
 home, a = Path(os.environ['HOME']), sys.argv[1:]
-with open(home / 'bb.log', 'a') as f: f.write(' '.join(a) + '\\n')
+with open(home / 'bb.log', 'a') as f: f.write(' '.join(a) + '\n')
 hosts = json.loads((home / 'bb-hosts.json').read_text())
 if a[:2] == ['machine', 'list']:
     print(json.dumps(hosts))
 elif a[:2] == ['machine', 'remove']:
     stuck = (home / 'bb-stuck').read_text() if (home / 'bb-stuck').exists() else ''
     if stuck == 'connected' or stuck == 'cleanup' and '--force' not in a: sys.exit(1)
+    if (home / 'bb-warns').exists(): print('warning: one access is not revoked', file=sys.stderr)
     if stuck != 'slow': (home / 'bb-hosts.json').write_text(json.dumps([h for h in hosts if h['id'] != a[2]]))
 '''
 
@@ -1494,10 +1509,17 @@ elif a[:2] == ['machine', 'remove']:
             self.assertIn(left, result.stdout)
 
     def test_kill_follows_a_machine_that_renews_meanwhile(self):
-        self.write('renewals.json', ['13', '14'])
+        # The last one is revoked in the last pass, which must read the list once more.
+        self.write('renewals.json', ['13', '14', '15', '16', '17', '18'])
         result = self.fleet('kill', 'box', '--yes')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.revoked(), ['11', '12', '13', '14'])
+        self.assertEqual(self.revoked(), [str(n) for n in range(11, 19)])
+
+    def test_kill_shows_what_bb_could_not_revoke(self):
+        (self.home / 'bb-warns').write_text('')
+        result = self.fleet('kill', 'box', '--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('bb: warning: one access is not revoked', result.stderr)
 
     def test_kill_removes_from_bb_even_when_a_revocation_fails(self):
         (self.home / 'revoke-fails').write_text('')
@@ -1530,7 +1552,7 @@ elif a[:2] == ['machine', 'remove']:
         self.assertEqual(self.fleet('kill', 'box', stdin='y\n').returncode, 0)
 
     def test_kill_refuses_this_machine_and_unknown_names(self):
-        for args, message in ((['node-1.fleet'], 'fleet uninstall'), (['bxo'], 'neither the broker nor bb knows'),
+        for args, message in ((['node-1.fleet'], 'fleet uninstall'), (['bxo'], 'neither the broker nor bb shows'),
                               ([], 'usage'), (['box', 'other'], 'usage'), (['--all'], 'usage')):
             result = self.fleet('kill', *args, *(['--yes'] if args else []))
             self.assertNotEqual(result.returncode, 0, args)
@@ -1543,14 +1565,35 @@ elif a[:2] == ['machine', 'remove']:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read('bb-hosts.json'), [])
 
-    def test_kill_needs_a_broker_that_lists_all_certificates(self):
-        self.write('machines.json', {'machines': [{'name': 'box', 'serial_decimal': '12'}]})
-        result = self.fleet('kill', 'box', '--yes')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('deploy the current fleet-config broker', result.stderr)
+    def test_kill_removes_from_bb_without_the_broker_or_1password(self):
+        def old_broker(): self.write('machines.json', {'machines': [{'name': 'box', 'serial_decimal': '12'}]})
+        def broker_down(): (self.home / 'broker-down').write_text('')
+        def no_1password():
+            (self.home / 'broker-down').unlink()
+            self.write('machines.json', {'machines': [{'name': 'box', 'certificates': ['11']}]})
+            (self.home / 'bin/op').write_text('#!/bin/sh\nexit 1\n')
+        for breaks, message in ((old_broker, 'deploy the current fleet-config broker'), (broker_down, 'the broker refused'),
+                                (no_1password, 'from 1Password')):
+            with self.subTest(breaks.__name__):
+                self.write('bb-hosts.json', [{'id': 'host_a', 'name': 'box'}])
+                breaks()
+                result = self.fleet('kill', 'box', '--yes')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertIn('not fully cut off', result.stderr)
+                self.assertIn('Tailscale', result.stdout)
+                self.assertEqual(self.read('bb-hosts.json'), [])
         self.assertEqual(self.revoked(), [])
-        (self.home / 'broker-down').write_text('')
-        self.assertNotEqual(self.fleet('kill', 'box', '--yes').returncode, 0)
+
+    def test_kill_leaves_no_provisioner_key_behind(self):
+        self.assertEqual(self.fleet('kill', 'box', '--yes', TMPDIR=str(self.home / 'run')).returncode, 0)
+        self.assertEqual([p.name for p in (self.home / 'run').iterdir() if p.name.startswith('.fleet')], [])
+
+    def test_kill_shows_the_bb_names_when_none_matches(self):
+        self.write('bb-hosts.json', [{'id': 'host_b', 'name': 'ip-10-0-0-7'}])
+        result = self.fleet('kill', 'box', '--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the machines are: ip-10-0-0-7', result.stdout)
 
 
 @unittest.skipUnless(Path('/usr/sbin/sshd').exists(), 'needs sshd')
@@ -1559,7 +1602,7 @@ class OnboardHostKey(FleetBase):
     sends runs on this host."""
     FORCED = r'''#!/bin/sh
 input=$(cat)
-printf '%s\\n' "$input" >> "{home}/received"
+printf '%s\n' "$input" >> "{home}/received"
 case "$input" in *node.crt*) exit 0 ;; *"fleet status"*) echo "name: box" ;; esac
 exit 0
 '''
@@ -1626,6 +1669,18 @@ exit 0
         self.assertIn(f'[127.0.0.1]:{self.port} ssh-ed25519', lines[1])
         self.assertEqual(self.onboard().returncode, 0)
         self.assertEqual(self.known.read_text().splitlines(), lines)
+
+    def test_a_host_that_keeps_no_known_hosts_file_can_be_onboarded(self):
+        # Brev writes this for its hosts.
+        config = self.home / 'ssh_config'
+        text = config.read_text()
+        for value in ('/dev/null', 'none'):
+            with self.subTest(value):
+                shutil.rmtree(self.home / '.ssh', ignore_errors=True)
+                config.write_text(text.replace(str(self.known), value).replace('accept-new', 'no'))
+                self.assertNotEqual(self.onboard().returncode, 0)
+                self.assertEqual(self.onboard('--host-key', self.fingerprint()).returncode, 0)
+                self.assertEqual(self.onboard().returncode, 0)
 
     def test_another_fingerprint_is_refused(self):
         result = self.onboard('--host-key', self.fingerprint('host2'))

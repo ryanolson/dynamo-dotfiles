@@ -102,14 +102,19 @@ install_chezmoi() {
 
 # Put the dotfiles source at the commit DOTFILES_REF, on main. `chezmoi init URL` takes the newest commit.
 fetch_pinned_dotfiles() {
-    local ref="$1" src
+    local ref="$1" src changes
     [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || error "DOTFILES_REF must be a full commit SHA"
     src=$(chezmoi source-path) || error "Failed to find the dotfiles source directory"
     if [[ ! -e "$src/.git" ]]; then
-        git clone -q --no-checkout "$REPO_URL" "$src" || error "Failed to clone the dotfiles"
-        git -C "$src" checkout -q -B main "$ref" -- || error "Commit $ref is not in $REPO_URL"
+        # In a second folder first: a clone that stops halfway would block the next run.
+        rm -rf "$src.new"
+        git clone -q --no-checkout "$REPO_URL" "$src.new" || error "Failed to clone the dotfiles"
+        git -C "$src.new" checkout -q -B main "$ref" -- || { rm -rf "$src.new"; error "Commit $ref is not in $REPO_URL"; }
+        [[ ! -d "$src" ]] || rmdir "$src" || error "$src has files but is not a git repository"
+        mv "$src.new" "$src"
     else
-        [[ -z "$(git -C "$src" status --porcelain)" ]] || error "$src has local changes; commit or remove them first"
+        changes=$(git -C "$src" status --porcelain) || error "Failed to check $src for local changes"
+        [[ -z "$changes" ]] || error "$src has local changes; commit or remove them first"
         git -C "$src" fetch -q origin || error "Failed to fetch the dotfiles"
         git -C "$src" merge -q --ff-only "$ref" || error "$src cannot move forward to commit $ref"
     fi

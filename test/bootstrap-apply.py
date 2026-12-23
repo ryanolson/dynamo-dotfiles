@@ -92,7 +92,7 @@ class PinnedDotfiles(unittest.TestCase):
             with self.subTest(label):
                 self.assertNotEqual(self.bootstrap(ref).returncode, 0)
                 self.assertFalse((self.home / 'marker').exists())
-                shutil.rmtree(self.source, ignore_errors=True)
+                self.assertFalse(self.source.exists())
         self.assertEqual(self.bootstrap(self.newest).returncode, 0)
         (self.home / 'marker').unlink()
         self.assertIn('newer commits', self.bootstrap(self.approved).stdout)

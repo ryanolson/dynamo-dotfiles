@@ -55,9 +55,9 @@ An entry has an alias, a hostname, a user, an optional jump host, and a host key
 
 ## bb phase
 
-Built. The enrollment command uses the machine address in the bb settings (`serverAccess.effectiveUrl`). `fleet onboard` reads that address and proves that the machine reaches it. When it is `http://127.0.0.1:38900`, the local end of the fleet `bb` tunnel, `fleet onboard` first copies the laptop's own tunnel to the machine.
+Built. bb chooses the address in the enrollment command from its server routes. `fleet onboard` reads the address from that command and proves that the machine reaches it. When it is `http://127.0.0.1:38900`, the local end of the fleet `bb` tunnel, `fleet onboard` first copies the laptop's own tunnel to the machine.
 
-Then it runs `bb machine create --provider manual`, sends the printed command to the machine on standard input, and renames the host to NAME. A failure after the host exists removes the pending host. The step does nothing when a bb machine with that name exists.
+It runs `bb machine create --provider manual`, checks the address, sends the printed command to the machine on standard input, and renames the host to NAME. A failure after the host exists removes the pending host. The step does nothing when a bb machine with that name exists.
 
 `bb-server-service install` from `brev-up` is not part of this. That installs a server.
 
