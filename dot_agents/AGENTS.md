@@ -14,7 +14,7 @@ Ask before a change to what the task delivers, irreversible actions, unauthorize
 
 ## Before acting
 
-- For tracked work, use `linear-work`. Read the Charter and the newest standing orders once per session, before you claim. Read them again only right before a merge, a Slurm job, a cluster write, or a paid run.
+- For tracked work, use `linear-work`. Read the Charter and the newest standing orders once per session, before you claim. Read them again only right before a merge, a Slurm job, a cluster write, or paid compute (not a model or a reviewer).
 - Under BB, implement in your thread's worktree, and read `bb-cli` before using `bb`.
 - On a host with `sbatch`, read `slurm` before building, testing, or using GPUs. Run this work through Slurm when `SLURMD_NODENAME` is unset.
 - [~/.agents/ENVIRONMENT.md](ENVIRONMENT.md) covers tools, credentials, models, and managed files. Edit the owning source of a managed file and verify the scoped deployment. Keep secrets out of logs and files except as that guide allows. For GitHub, use `gh` or the configured Git credential path.
