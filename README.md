@@ -338,33 +338,32 @@ fleet login
 To enroll a new machine, print a join command on the laptop:
 
 ```bash
-fleet invite NAME [--san NAME]... [--dotfiles] [--ephemeral] [--no-trust]
+fleet invite NAME [--san NAME]... [--dotfiles] [--no-trust]
 ```
 
 Run the printed command on the new machine within 15 minutes. It works in bash, zsh, and fish. It downloads `join.sh` and `fleet` from GitHub at the commit that the laptop has checked out, so push that commit first. The token in the command works only once.
 
 - Without options, `join.sh` installs `fleet` if it is missing, enrolls, and runs `fleet timer install`.
-- `--dotfiles` first runs `bootstrap.sh`, which installs these dotfiles from `main`.
-- `--ephemeral` runs `fleet ephemeral` in the foreground, for example in a Zellij pane. The keys are in memory-backed storage (`$XDG_RUNTIME_DIR` or `/dev/shm`), and renewal runs every hour. On exit or Ctrl-C, the command revokes its certificate and removes its keys, `~/.ssh/fleet`, and its `authorized_keys` block. It refuses to run on a machine with a persistent enrollment.
+- `--dotfiles` first runs `bootstrap.sh`, which installs these dotfiles at the same commit (`DOTFILES_REF`). It stops when the machine has local changes or newer commits in its dotfiles source.
 
 The token is on the command line of the new machine for the duration of `join.sh`. To keep it off the command line, use `fleet enroll-remote HOST NAME` for a machine that you can reach with SSH. That command sends the token on stdin. If the laptop cannot reach the machine, run `fleet token NAME` on the laptop. Then run `fleet enroll NAME --ca-url https://CA --fingerprint ROOT_SHA256` on the machine and paste the token. After `enroll-remote` or a manual `enroll`, run `fleet timer install` on the machine.
 
 To put a machine that you reach with SSH into the fleet in one command, use `fleet onboard` on the laptop:
 
 ```bash
-fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb]
+fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb] [--host-key SHA256:FINGERPRINT]
 ```
 
 It runs these steps. Each step checks first, so a failed run is repaired by running the same command again.
 
-1. `ssh HOST true`, with `--jump` as an SSH jump host.
+1. The host key, with `--jump` as an SSH jump host. When ssh does not know the key, `fleet onboard` shows its fingerprint and asks. Compare it with the console of the provider, or with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the machine. Without a terminal, pass the fingerprint with `--host-key`. A changed key always stops it. Nothing goes to the machine before this step passes.
 2. Unless the machine is already enrolled, it sends the `fleet invite NAME --dotfiles` command to the machine on standard input. That installs the dotfiles, installs `fleet`, enrolls, and installs the renew timer. `bootstrap.sh` has no terminal there, so `fleet onboard` sends your name and email from chezmoi (or `DOTFILES_NAME` and `DOTFILES_EMAIL`).
 3. `fleet agent install` on the machine.
 4. The short SSH name. It updates the fleet-config checkout (`--fleet-config`, or `FLEET_CONFIG_REPO`, default `~/repos/fleet-config`; it clones `fleet-config` from the same GitHub account as the dotfiles when the folder is missing), adds `NAME` to `broker/ssh-hosts.json` with the host name and user that `ssh -G` reports, commits that file, and pushes. Then deploy the broker: copy `broker/` to the CA host and run `sudo broker/install.sh`. The broker reads the file only when it starts, and it refuses to start when a `jump` names an alias that is not listed earlier, so `fleet onboard` checks that. Other machines get the name on their next renew. `--no-alias` skips this step. `NAME` must then be lowercase letters, digits, and hyphens, and `--jump` must be a short SSH name. The entry holds the address that `ssh -G` reports, so an EC2 public DNS name changes when the instance stops and starts.
-5. The bb machine. It copies the laptop's own `bb` fleet tunnel to the machine (`fleet tunnel add bb`, a client tunnel on `127.0.0.1:38900`), and checks that the tunnel reaches the door. That address is the one bb gives to machines (`machineServerUrl`), so the enrollment command from `bb machine create --provider manual` works as printed. The command goes to the machine on standard input and is never shown. The bb machine takes the name `NAME`. If anything fails after bb made the host, `fleet onboard` removes that pending host. It reports `bb machine provider-cli status`, and it installs no agent CLI. It skips when the laptop has no `bb` tunnel or no `bb` command, or with `--no-bb`, and it does nothing when a bb machine named `NAME` exists.
+5. The bb machine. The enrollment command from `bb machine create --provider manual` uses the machine address in the bb settings, so the machine must reach that address. `fleet onboard` checks this first, and stops when there is no answer. When the address is `http://127.0.0.1:38900`, it first copies the laptop's own `bb` fleet tunnel to the machine. The command goes to the machine on standard input and is never shown. The bb machine takes the name `NAME`. If anything fails after bb made the host, `fleet onboard` removes that pending host. It reports `bb machine provider-cli status`, and it installs no agent CLI. It does nothing when a bb machine named `NAME` exists. `--no-bb` skips this step. Without `--no-bb`, a laptop that cannot read the bb settings stops before step 1.
 6. `fleet status` on the machine must show `NAME`.
 
-The enrollment token and the invite command go to the machine on standard input. The first SSH connection to a new host accepts its host key without asking, so check the fingerprint against the provider's console when the address is public. `fleet onboard` does not join Tailscale.
+The enrollment token and the invite command go to the machine on standard input. `fleet onboard` does not join Tailscale.
 
 
 `fleet login` mints its own token through 1Password with the admin provisioner, and it does not add login trust. A laptop that sleeps longer than 24 hours has an expired certificate. Run `fleet login` again.
@@ -388,7 +387,15 @@ No `sshd` presents a fleet host certificate yet, so the fleet file trusts fleet 
 
 `fleet status` shows the name, the serial number, and the expiry times. Serials are base62 (`0-9A-Za-z`). `fleet list --json` also gives `serial_decimal`, which is the form that `step` uses. To cut off a machine, run `fleet revoke SERIAL` on a laptop with the base62 serial.
 
-CAUTION: Revocation does not end access immediately. The machine cannot renew, but it keeps its SSH certificate, and it can get new SSH certificates until its client certificate expires. Access ends within about 24 hours.
+CAUTION: Revocation does not end access immediately. The broker refuses a revoked certificate within about a minute. The machine keeps its SSH certificates until they expire, up to 24 hours.
+
+`fleet revoke` stops one certificate, and a machine has several: each renewal leaves the old one valid until it expires. To cut off a lost or stolen machine, run this on a laptop:
+
+```bash
+fleet kill NAME
+```
+
+It revokes every live certificate of the machine, also one that the machine renews at that moment. Then it removes the machine from bb and waits until bb no longer lists it. It ends with the list of logins that only you can end, such as GitHub, Claude, and Tailscale. It exits with an error when a part did not finish. Run it again until it succeeds.
 
 `fleet agent` gives an enrolled machine an ssh-agent whose private keys stay in the CA's KMS. It connects a local socket to the broker's agent service over mTLS with the machine certificate. It runs `pylon` when `pylon` is on `PATH` or in `~/.local/bin` (`~/.local/<arch>/bin` on a no-sudo host), and `socat` otherwise. `fleet install-pylon` downloads the pinned `pylon` build for the machine from the broker (`/v1/artifacts/pylon/VERSION/TARGET`), checks its SHA-256 against the value in the script, installs it, and restarts the agent. It downloads nothing when the installed binary already matches, but it still restarts the agent, because an earlier install can have replaced the file without a restart. It fails when the restart fails or takes more than 120 seconds (`FLEET_RESTART_WAIT`), for example when `fleet agent install` has not run. To release a new `pylon`, build it on each target, run `artifacts/publish` in fleet-config, and update `PYLON_VERSION` and the `PYLON_SHA256_*` values in `fleet`. `pylon` keeps a warm connection and caches the key list. `socat` opens a new connection for each agent client. `fleet agent install` runs it as a launchd agent or a systemd user service. The socket is `$XDG_RUNTIME_DIR/fleet-agent.sock` on Linux and `~/.ssh/fleet/agent.sock` otherwise. Use it with `SSH_AUTH_SOCK`:
 

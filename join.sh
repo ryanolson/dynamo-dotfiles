@@ -6,7 +6,7 @@ umask 077
 
 fail() { printf 'join: %s\n' "$*" >&2; exit 1; }
 
-repo="" ref="" name="" ca_url="" fingerprint="" token="" dotfiles=0 ephemeral=0
+repo="" ref="" name="" ca_url="" fingerprint="" token="" dotfiles=0
 fleet_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -17,7 +17,6 @@ while [[ $# -gt 0 ]]; do
         --fingerprint) fingerprint="${2:-}"; shift 2 ;;
         --token) token="${2:-}"; shift 2 ;;
         --dotfiles) dotfiles=1; shift ;;
-        --ephemeral) ephemeral=1; shift ;;
         --no-trust) fleet_args+=(--no-trust); shift ;;
         --principal) fleet_args+=(--principal "${2:-}"); shift 2 ;;
         *) fail "unknown option $1" ;;
@@ -38,26 +37,17 @@ trap 'rm -rf "$work"' EXIT
 
 if [[ "$dotfiles" == 1 ]]; then
     curl -fsSL -o "$work/bootstrap.sh" "$raw/bootstrap.sh" || fail 'could not download bootstrap.sh'
-    bash "$work/bootstrap.sh"
+    # The same commit: bootstrap.sh would otherwise install the newest dotfiles.
+    DOTFILES_REF="$ref" bash "$work/bootstrap.sh"
 fi
 
 fleet="$HOME/.local/bin/fleet"
-if [[ "$ephemeral" == 1 || ! -x "$fleet" ]]; then
+if [[ ! -x "$fleet" ]]; then
     curl -fsSL -o "$work/fleet" "$raw/dot_local/bin/executable_fleet" || fail 'could not download fleet'
-    chmod 700 "$work/fleet"
-    if [[ "$ephemeral" == 1 ]]; then
-        fleet="$work/fleet"
-    else
-        mkdir -p "$HOME/.local/bin"
-        install -m 0755 "$work/fleet" "$fleet"
-    fi
+    mkdir -p "$HOME/.local/bin"
+    install -m 0755 "$work/fleet" "$fleet"
 fi
 
-if [[ "$ephemeral" == 1 ]]; then
-    printf '%s\n' "$token" | "$fleet" ephemeral "$name" --ca-url "$ca_url" --fingerprint "$fingerprint" \
-        "${fleet_args[@]+"${fleet_args[@]}"}"
-else
-    printf '%s\n' "$token" | "$fleet" enroll "$name" --ca-url "$ca_url" --fingerprint "$fingerprint" \
-        "${fleet_args[@]+"${fleet_args[@]}"}"
-    "$fleet" timer install
-fi
+printf '%s\n' "$token" | "$fleet" enroll "$name" --ca-url "$ca_url" --fingerprint "$fingerprint" \
+    "${fleet_args[@]+"${fleet_args[@]}"}"
+"$fleet" timer install

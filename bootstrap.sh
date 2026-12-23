@@ -10,6 +10,7 @@ set -euo pipefail
 # Usage:
 #   curl -fsSL <raw bootstrap.sh> | bash
 #   curl -fsSL <raw bootstrap.sh> | bash -s -- --no-sudo
+# DOTFILES_REF=<full commit SHA> installs that commit instead of the newest one.
 # No-sudo is auto-detected when the `sudo` command is absent.
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; BLUE='\033[0;34m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -99,6 +100,22 @@ install_chezmoi() {
     success "✅ chezmoi installed"
 }
 
+# Put the dotfiles source at the commit DOTFILES_REF, on main. `chezmoi init URL` takes the newest commit.
+fetch_pinned_dotfiles() {
+    local ref="$1" src
+    [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || error "DOTFILES_REF must be a full commit SHA"
+    src=$(chezmoi source-path) || error "Failed to find the dotfiles source directory"
+    if [[ ! -e "$src/.git" ]]; then
+        git clone -q --no-checkout "$REPO_URL" "$src" || error "Failed to clone the dotfiles"
+        git -C "$src" checkout -q -B main "$ref" -- || error "Commit $ref is not in $REPO_URL"
+    else
+        [[ -z "$(git -C "$src" status --porcelain)" ]] || error "$src has local changes; commit or remove them first"
+        git -C "$src" fetch -q origin || error "Failed to fetch the dotfiles"
+        git -C "$src" merge -q --ff-only "$ref" || error "$src cannot move forward to commit $ref"
+    fi
+    [[ "$(git -C "$src" rev-parse HEAD)" == "$ref" ]] || error "$src has newer commits than $ref; check them, then run chezmoi apply there"
+}
+
 init_dotfiles() {
     log "🏠 Initializing dotfiles with chezmoi..."
     # On a no-sudo node, force machine_class authoritatively (see .chezmoi.yaml.tmpl).
@@ -123,7 +140,12 @@ init_dotfiles() {
             error "No terminal for prompts: set DOTFILES_NAME and DOTFILES_EMAIL"
         init_args+=(--no-tty --promptDefaults)
     fi
-    chezmoi init "${init_args[@]+"${init_args[@]}"}" "$REPO_URL" || error "Failed to initialize dotfiles"
+    if [[ -n "${DOTFILES_REF:-}" ]]; then
+        fetch_pinned_dotfiles "$DOTFILES_REF"
+    else
+        init_args+=("$REPO_URL")
+    fi
+    chezmoi init "${init_args[@]+"${init_args[@]}"}" || error "Failed to initialize dotfiles"
     # --keep-going: one failed entry, such as a tool that pixi could not install, must not
     # skip the entries after it. The install script runs again on the next apply.
     chezmoi apply --keep-going || error "Some dotfiles entries failed; fix them, then run chezmoi apply again"

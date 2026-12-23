@@ -1,14 +1,14 @@
 # Headless machine onboarding: `fleet onboard`
 
 Status: in progress. `fleet onboard` is built with tests: enrollment, dotfiles, agent, short SSH name (commit and push), and the bb machine. Not built: the broker deploy, and the `brev-up` change.
-Updated: 2026-10-30
+Updated: 2026-12-23
 
 ## Goal
 
 One command on the admin laptop takes a machine that only has SSH and puts it in the fleet, with the dotfiles installed. Today it takes several commands, and some steps are not written down. The optional last phase also adds the machine to bb as an execution machine, over the fleet door.
 
 ```
-fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias]
+fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb] [--host-key SHA256:FINGERPRINT]
 ```
 
 ## What exists now
@@ -27,7 +27,7 @@ fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias]
 
 Each step converges, so a failed run is repaired by running the same command again. This is the rule `fleet worker enroll` already follows.
 
-1. Check that `ssh HOST true` works. `--jump` adds a `ProxyJump`.
+1. Check the host key, then that `ssh HOST true` works. `--jump` adds a `ProxyJump`.
 2. Send `fleet invite NAME --dotfiles` to the machine on stdin, as `brev-up` does. This installs the dotfiles, installs `fleet`, enrolls, and runs `fleet timer install`.
 3. Run `fleet agent install` on the machine. `fleet install-pylon` is not part of it, as in `brev-up`.
 4. Add the machine to `broker/ssh-hosts.json` in a fleet-config checkout (`--fleet-config`, default `~/repos/fleet-config`, cloned from the dotfiles' GitHub account when missing), then commit and push that file. A jump host must name an alias that the file lists earlier, or the broker does not start. Print the deploy step.
@@ -38,7 +38,7 @@ Tailscale is not part of `fleet onboard`. The owner ruled on 2026-10-30 that joi
 
 ## Dotfiles on the machine
 
-`fleet invite --dotfiles` runs `bootstrap.sh` first. Without a terminal, `bootstrap.sh` stops unless `DOTFILES_NAME` and `DOTFILES_EMAIL` are set. It then uses the prompt defaults, which means class `sudo` or `nosudo` is detected, and the 1Password question is answered no. Under `ssh bash -s` there is no terminal, so `fleet onboard` must send both variables ahead of the script. It reads them from the laptop's chezmoi data. The note does not yet say that `brev-up` does this, and it should be checked.
+`fleet invite --dotfiles` runs `bootstrap.sh` first. Without a terminal, `bootstrap.sh` stops unless `DOTFILES_NAME` and `DOTFILES_EMAIL` are set. It then uses the prompt defaults, which means class `sudo` or `nosudo` is detected, and the 1Password question is answered no. Under `ssh bash -s` there is no terminal, so `fleet onboard` must send both variables ahead of the script. It reads them from the laptop's chezmoi data. `join.sh` passes its commit to `bootstrap.sh` as `DOTFILES_REF`, so the machine gets the dotfiles of the commit that the laptop approved, not the newest ones.
 
 ## Short SSH name
 
@@ -48,16 +48,16 @@ An entry has an alias, a hostname, a user, an optional jump host, and a host key
 
 ## Hazards
 
-- **First contact.** The fleet SSH settings trust new hosts on first use only inside the tailnet, where WireGuard authenticates the peer. A raw public address has no such protection. `fleet onboard` should print the host key fingerprint it accepted, so it can be compared with the provider's console. A stricter option is a `--host-key-fingerprint` flag that refuses any other key. This is a decision for the owner.
+- **First contact.** The fleet SSH settings trust new hosts on first use only inside the tailnet, where WireGuard authenticates the peer. A raw public address has no such protection. `fleet onboard` shows the fingerprint of an unknown key and sends nothing before a yes at the terminal or a matching `--host-key`.
 - **Token exposure.** The fleet enrollment token and the bb enrollment command travel on SSH standard input only. The bb command stays in a scratch folder on the laptop that is removed on exit.
 - **No sudo.** The no-sudo class installs into `$HOME`, and `fleet door` needs sudo. A machine that is only a door client needs no sudo, because `fleet tunnel` runs as a user service.
-- **Revocation.** `fleet revoke` takes up to 24 hours to end access. This is the existing rule.
+- **Revocation.** `fleet kill NAME` revokes all certificates of a machine and removes it from bb. Its SSH certificates end within 24 hours.
 
 ## bb phase
 
-Built. The experiment is answered: bb's `machineServerUrl` is already `http://127.0.0.1:38900`, the local end of the fleet `bb` tunnel. Any machine with that tunnel can run the stock enrollment command, so no per-machine URL is needed.
+Built. The enrollment command uses the machine address in the bb settings (`serverAccess.effectiveUrl`). `fleet onboard` reads that address and proves that the machine reaches it. When it is `http://127.0.0.1:38900`, the local end of the fleet `bb` tunnel, `fleet onboard` first copies the laptop's own tunnel to the machine.
 
-`fleet onboard` copies the laptop's own `bb` tunnel to the machine, proves that the tunnel reaches the door, runs `bb machine create --provider manual`, sends the printed command to the machine on standard input, and renames the host to NAME. A failure after the host exists removes the pending host. The step does nothing when a bb machine with that name exists.
+Then it runs `bb machine create --provider manual`, sends the printed command to the machine on standard input, and renames the host to NAME. A failure after the host exists removes the pending host. The step does nothing when a bb machine with that name exists.
 
 `bb-server-service install` from `brev-up` is not part of this. That installs a server.
 

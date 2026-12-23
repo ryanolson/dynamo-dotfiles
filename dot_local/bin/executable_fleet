@@ -71,27 +71,27 @@ Laptop (has 1Password):
   token NAME [--san NAME]...            Print a 5-minute enrollment token.
   enroll-remote HOST NAME [--san NAME]... [--no-trust] [--principal NAME]
                                         Mint a token and enroll HOST over SSH.
-  invite NAME [--san NAME]... [--dotfiles] [--ephemeral] [--no-trust] [--principal NAME]
+  invite NAME [--san NAME]... [--dotfiles] [--no-trust] [--principal NAME]
                                         Print a curl command that enrolls a new machine.
   onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb]
+          [--host-key SHA256:FINGERPRINT]
                                         Over SSH: install the dotfiles, fleet, and the renew timer, enroll
                                         HOST as NAME, install the fleet agent, add NAME to the broker's
                                         ssh-hosts.json in a fleet-config checkout (commit and push, no
-                                        deploy), and add HOST to bb through a fleet tunnel. Safe to run
-                                        again after a failure.
+                                        deploy), and add HOST to bb. Safe to run again after a failure.
+                                        An unknown host key needs your yes, or --host-key.
   login [NAME]                          Enroll this laptop as an admin, without login trust, and
                                         schedule renewal. Without fleet init, read the settings
                                         from op://Personal/Fleet config. Run it again after the
                                         certificate expired.
-  revoke SERIAL                         Revoke a client certificate. Renewal and new SSH
-                                        certificates stop within 24 hours.
+  revoke SERIAL                         Revoke one client certificate. A machine can have more:
+                                        fleet kill revokes all of them.
+  kill NAME [--yes]                     Cut off a machine: revoke all its certificates, remove it from
+                                        bb, and list the logins to end by hand.
 
 Any machine:
   enroll NAME [--ca-url URL --fingerprint SHA256] [--token TOKEN] [--no-trust] [--principal NAME]
                                         Without --token, read the token from stdin.
-  ephemeral NAME [--ca-url URL --fingerprint SHA256] [--no-trust] [--principal NAME]
-                                        Enroll in memory-backed storage and renew in the
-                                        foreground. On exit, revoke and remove everything.
   renew [--loop]                        Renew certificates that are close to expiry.
   agent [run|install|remove]            Bridge a local ssh-agent socket to the broker (pylon, else socat).
                                         install runs it as a launchd or systemd user service.
@@ -485,17 +485,120 @@ mint_token() {
     provisioner_token "$subject" "${san_flags[@]}"
 }
 
+# Revokes the certificate with the decimal serial $1. Needs enroll_secrets first.
+revoke_serial() {
+    local token
+    token=$(provisioner_token "$1" --revoke) || return 1
+    "$STEP" ca revoke "$1" --token "$token" --ca-url "$ca_url" --root "$ENROLL/root.crt" >/dev/null 2>&1
+}
+
 cmd_revoke() {
     [[ $# -eq 1 && "$1" =~ ^[0-9A-Za-z]{1,30}$ ]] || fail 'usage: fleet revoke SERIAL (base62, from fleet list or fleet status)'
     local serial
     serial=$(base62_to_decimal "$1")
     load_config
     enroll_secrets
-    local token
-    token=$(provisioner_token "$serial" --revoke)
-    "$STEP" ca revoke "$serial" --token "$token" --ca-url "$ca_url" --root "$ENROLL/root.crt" >/dev/null 2>&1 ||
-        fail 'the CA did not revoke the certificate'
+    revoke_serial "$serial" || fail 'the CA did not revoke the certificate'
     printf 'revoked %s\n' "$1"
+}
+
+# Laptop: revoke every live certificate of NAME. A renewal can add one between the list and the
+# revocation, and a revoked certificate cannot renew, so repeat until a new list has none.
+kill_certificates() {
+    local node="$1" work="$2" pass serial serials count=0
+    for pass in 1 2 3 4 5; do
+        # A subshell: a failure must not stop the parts after this one.
+        ( cmd_list --all --json ) > "$work/machines.json" || return 1
+        serials=$(fpy live-certificates "$work/machines.json" "$node") || return 1
+        if [[ -z "$serials" ]]; then
+            printf 'certificates: %s revoked, none live\n' "$count"
+            return 0
+        fi
+        for serial in $serials; do
+            if revoke_serial "$serial"; then count=$((count + 1)); fi
+        done
+        # The broker reads the revocation from the CA log.
+        sleep 1
+    done
+    printf 'fleet: %s still has live certificates: %s\n' "$node" "${serials//$'\n'/ }" >&2
+    return 1
+}
+
+# Laptop: remove every bb machine named NAME. bb ends the key of a machine only when its cleanup is
+# done, so "removed" means that bb no longer lists it.
+kill_bb() {
+    local node="$1" work="$2" id ids deadline
+    command -v bb >/dev/null 2>&1 || { printf 'fleet: bb is not installed here, so it was not checked\n' >&2; return 1; }
+    bb machine list --all --json > "$work/hosts.json" 2>/dev/null || { printf 'fleet: bb machine list failed\n' >&2; return 1; }
+    ids=$(fpy bb-host-ids "$work/hosts.json" "$node") || return 1
+    [[ -n "$ids" ]] || { printf 'bb: no machine named %s\n' "$node"; return 0; }
+    for id in $ids; do
+        # bb takes --force only after a cleanup that failed on a machine that is not connected.
+        bb machine remove "$id" --yes >/dev/null 2>&1 || bb machine remove "$id" --yes --force >/dev/null 2>&1 || true
+    done
+    deadline=$((SECONDS + ${FLEET_KILL_WAIT:-30}))
+    while true; do
+        bb machine list --all --json > "$work/hosts.json" 2>/dev/null || { printf 'fleet: bb machine list failed\n' >&2; return 1; }
+        ids=$(fpy bb-host-ids "$work/hosts.json" "$node") || return 1
+        [[ -n "$ids" ]] || { printf 'bb: removed %s\n' "$node"; return 0; }
+        (( SECONDS < deadline )) || break
+        sleep 2
+    done
+    printf 'fleet: bb has not finished the removal of %s, and its key can still work. See: bb machine show %s\n' \
+        "$node" "${ids%%$'\n'*}" >&2
+    return 1
+}
+
+cmd_kill() {
+    local node="" yes=0 usage='usage: fleet kill NAME [--yes]'
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --yes) yes=1; shift ;;
+            -*) fail "$usage" ;;
+            *) [[ -z "$node" ]] || fail "$usage"; node="$1"; shift ;;
+        esac
+    done
+    valid_name "$node" || fail "$usage"
+    load_config
+    need_enrollment
+    need_broker
+    need_python
+    [[ "$node" != "$name" ]] || fail "$node is this machine; run fleet uninstall"
+    local work answer="" known=1 bad=0
+    scratch; work="$SCRATCH"
+    cmd_list --all --json > "$work/machines.json"
+    fpy live-certificates "$work/machines.json" "$node" > "$work/serials" || exit 1
+    fpy machine-known "$work/machines.json" "$node" || known=0
+    if [[ "$known" == 0 ]]; then
+        # The broker forgets a machine 7 days after its last certificate, but bb does not.
+        if ! bb machine list --all --json > "$work/hosts.json" 2>/dev/null || [[ -z "$(fpy bb-host-ids "$work/hosts.json" "$node")" ]]; then
+            fail "neither the broker nor bb knows a machine named $node; see fleet list -a"
+        fi
+    fi
+    if [[ "$yes" == 0 ]]; then
+        printf 'Cut off %s: revoke %s live certificates and remove it from bb? This cannot be undone. [y/N] ' \
+            "$node" "$(grep -c . "$work/serials" || true)" >&2
+        IFS= read -r answer || true
+        [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || fail 'cancelled'
+    fi
+    enroll_secrets
+    # Each part runs even when the one before failed.
+    kill_certificates "$node" "$work" || bad=1
+    kill_bb "$node" "$work" || bad=1
+    cat <<EOF
+
+These still work until you end them by hand:
+  - SSH certificates that $node already has: up to 24 hours. To end them now, stop the machine, or run
+    fleet untrust on the machines that it must not reach.
+  - Connections that are open now, such as SSH sessions and tunnels, until they close.
+  - The Tailscale device: https://login.tailscale.com/admin/machines
+  - The logins of gh, Claude, and Codex on it: the session list in the settings of each account.
+  - 1Password, if it is signed in there: the device list in your profile.
+  - SSH keys of its own, on GitHub or in an authorized_keys file.
+  - Each secret that it read. The broker log names them. Rotate those.
+Also remove its line from broker/ssh-hosts.json in fleet-config.
+EOF
+    [[ "$bad" == 0 ]] || fail "$node is not fully cut off. Fix what is above and run fleet kill $node again."
 }
 
 cmd_token() {
@@ -595,7 +698,7 @@ github_slug() {
 }
 
 cmd_invite() {
-    [[ $# -ge 1 ]] || fail 'usage: fleet invite NAME [--san NAME]... [--dotfiles] [--ephemeral] [--no-trust] [--principal NAME] [--ref COMMIT]'
+    [[ $# -ge 1 ]] || fail 'usage: fleet invite NAME [--san NAME]... [--dotfiles] [--no-trust] [--principal NAME] [--ref COMMIT]'
     valid_name "$1" || fail 'invalid NAME'
     local node="$1"; shift
     load_config
@@ -603,7 +706,7 @@ cmd_invite() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --san) token_args+=(--san "${2:-}"); shift 2 ;;
-            --dotfiles|--ephemeral|--no-trust) join_args+=("$1"); shift ;;
+            --dotfiles|--no-trust) join_args+=("$1"); shift ;;
             --principal) valid_principal "${2:-}" || fail 'invalid principal'; join_args+=(--principal "$2"); shift 2 ;;
             --ref) [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || fail 'invalid --ref (full commit SHA)'; ref="$2"; shift 2 ;;
             *) fail "unknown option $1" ;;
@@ -628,49 +731,6 @@ cmd_invite() {
     printf "bash -c 'exec bash <(curl -fsSL \"\$0\") \"\$@\"' %s --repo %s --ref %s --name %s --ca-url %s --fingerprint %s --token %s%s\n" \
         "https://raw.githubusercontent.com/$repo/$ref/join.sh" "$repo" "$ref" "$node" "$ca_url" "$fingerprint" \
         "$(<"$out/token")" "${join_args[*]+ ${join_args[*]}}"
-}
-
-ephemeral_exit() {
-    local rc=$?
-    trap - EXIT INT TERM
-    local job
-    for job in $(jobs -p); do kill "$job" 2>/dev/null || true; wait "$job" 2>/dev/null || true; done
-    if [[ -n "${STEP:-}" && -f "$STATE/node.crt" ]]; then
-        "$STEP" ca revoke --cert "$STATE/node.crt" --key "$STATE/node.key" --ca-url "$ca_url" \
-            --root "$STATE/root_ca.crt" >/dev/null 2>&1 ||
-            printf 'fleet: could not revoke the certificate; it expires within 24 hours\n' >&2
-    fi
-    if [[ -n "${EPHEMERAL_ROOT:-}" ]]; then
-        edit_authorized_keys ""
-        rm -rf "$SSH_FLEET" "$EPHEMERAL_ROOT"
-    fi
-    rm -rf "${CLEANUP[@]+"${CLEANUP[@]}"}"
-    exit "$rc"
-}
-
-cmd_ephemeral() {
-    [[ $# -ge 1 ]] || fail 'usage: fleet ephemeral NAME --ca-url URL --fingerprint SHA256 [--no-trust] [--principal NAME]'
-    [[ ! -f "$STATE/node.crt" ]] || fail 'this machine has a persistent enrollment; use it instead'
-    [[ ! -e "$SSH_FLEET" ]] || fail '~/.ssh/fleet exists; another fleet identity owns the SSH settings'
-    local base
-    for base in "${XDG_RUNTIME_DIR:-}" /dev/shm "${TMPDIR:-/tmp}"; do
-        [[ -n "$base" && -d "$base" && -w "$base" ]] && break
-    done
-    EPHEMERAL_ROOT=$(mktemp -d "$base/fleet-ephemeral.XXXXXX")
-    STATE="$EPHEMERAL_ROOT/state/fleet"
-    CONFIG_DIR="$EPHEMERAL_ROOT/config/fleet"
-    CONFIG="$CONFIG_DIR/config"
-    trap ephemeral_exit EXIT
-    trap 'exit 0' INT TERM
-    ENROLL_QUIET=1
-    cmd_enroll "$@"
-    printf 'ephemeral identity %s is active. Keep this running; Ctrl-C revokes it and removes its files.\n' "$name"
-    while true; do
-        # A signal can land between the fork and $!, so the sleep must not hold this terminal's pipes.
-        sleep 3600 </dev/null >/dev/null 2>&1 &
-        wait $! || true
-        ( cmd_renew ) || printf 'fleet: renew failed; retrying in 1 hour\n' >&2
-    done
 }
 
 cmd_enroll_remote() {
@@ -701,23 +761,29 @@ bb_abandon() {
     [[ -z "$2" ]] || bb machine remove "$2" --yes >/dev/null 2>&1 || true
 }
 
-# Laptop: make HOST a bb execution machine over the fleet tunnel. The laptop's own "bb" tunnel says where
-# the door is. bb's server URL for machines is already that tunnel's loopback address, so the enrollment
-# command that bb prints works unchanged on HOST. The command holds a one-time token: it goes to HOST on
-# standard input and nowhere else. Uses host, node, and ssh_cmd of cmd_onboard.
+# Sets BB_URL to the address that bb gives to machines, or stops. Runs before anything changes on HOST.
+onboard_bb_url() {
+    command -v bb >/dev/null 2>&1 || fail 'bb is not installed on this laptop; install it, or pass --no-bb'
+    BB_URL=$(bb settings show --json 2>/dev/null | fpy bb-machine-url 2>/dev/null) ||
+        fail 'cannot read the machine address from bb settings; check BB_SERVER_URL, or pass --no-bb'
+    [[ "$BB_URL" != http://127.0.0.1:38900 || -f "$TUNNELS/bb" ]] ||
+        fail 'bb gives machines the address of a fleet tunnel, and this laptop has no "bb" tunnel to copy; pass --no-bb'
+}
+
+# Laptop: make HOST a bb execution machine. The enrollment command that bb prints uses BB_URL, so HOST must
+# reach that address: directly, or through a copy of the laptop's "bb" tunnel when it is the tunnel's
+# loopback address. The command holds a one-time token: it goes to HOST on standard input and nowhere
+# else. Uses host, node, and ssh_cmd of cmd_onboard.
 onboard_bb() {
-    local tfile="$TUNNELS/bb" key value mode="" listen="" to="" peer=""
-    if [[ ! -f "$tfile" ]]; then
-        printf 'skipped: this laptop has no "bb" tunnel to copy (see fleet tunnel list)\n' >&2
-        return 0
+    local tfile="$TUNNELS/bb" key value mode="" listen="" to="" peer="" tunnel=""
+    if [[ "$BB_URL" == http://127.0.0.1:38900 ]]; then
+        while IFS='=' read -r key value; do
+            case "$key" in mode) mode="$value" ;; listen) listen="$value" ;; to) to="$value" ;; peer) peer="$value" ;; esac
+        done < "$tfile"
+        [[ "$mode" == client && "$listen" == 127.0.0.1:38900 ]] && valid_addr "$to" && valid_name "$peer" ||
+            fail 'the bb tunnel on this laptop is not a client tunnel on 127.0.0.1:38900, the address bb gives to machines'
+        tunnel="fleet tunnel add bb --mode client --listen $listen --to $to --peer $peer </dev/null >&2"
     fi
-    command -v bb >/dev/null 2>&1 || { printf 'skipped: bb is not installed on this laptop\n' >&2; return 0; }
-    while IFS='=' read -r key value; do
-        case "$key" in mode) mode="$value" ;; listen) listen="$value" ;; to) to="$value" ;; peer) peer="$value" ;; esac
-    done < "$tfile"
-    [[ "$mode" == client && "$listen" == 127.0.0.1:38900 ]] && valid_addr "$to" && valid_name "$peer" ||
-        fail 'the bb tunnel on this laptop is not a client tunnel on 127.0.0.1:38900, the address bb gives to machines'
-    need_python
     local work state code
     scratch; work="$SCRATCH"
     bb machine list --json > "$work/hosts.json" || fail 'bb machine list failed'
@@ -727,12 +793,12 @@ onboard_bb() {
         return 0
     fi
 
-    # Prove the path before creating a host: a tunnel that does not answer leaves a pending host behind.
-    code=$(printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' \
-        "fleet tunnel add bb --mode client --listen $listen --to $to --peer $peer </dev/null >&2" \
-        'c=000; for i in 1 2 3 4 5 6 7 8 9 10; do c=$(curl -s -o /dev/null -m 10 -w "%{http_code}" http://'"$listen"'/ </dev/null || true); [ "$c" != 000 ] && break; sleep 1; done; echo "$c"' |
-        "${ssh_cmd[@]}" -- "$host" bash -s | tail -n 1) || fail "could not set up the bb tunnel on $host"
-    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || fail "the bb tunnel on $host does not reach the door (HTTP $code)"
+    # Prove the path before creating a host: an address that does not answer leaves a pending host behind.
+    code=$(printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' "$tunnel" \
+        'c=000; for i in 1 2 3 4 5 6 7 8 9 10; do c=$(curl -s -o /dev/null -m 10 -w "%{http_code}" '"$BB_URL"'/ </dev/null || true); [ "$c" != 000 ] && break; sleep 1; done; echo "$c"' |
+        "${ssh_cmd[@]}" -- "$host" bash -s | tail -n 1) || fail "could not check bb from $host"
+    [[ -z "$tunnel" || "$code" =~ ^[1-5][0-9][0-9]$ ]] || fail "the bb tunnel on $host does not reach the door (HTTP $code)"
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || fail "$host does not reach bb at $BB_URL (HTTP $code). Join it to the network that has that address, or pass --no-bb."
 
     bb machine create --provider manual > "$work/create.out" 2> "$work/create.err" &
     local bbpid=$! id="" deadline=$((SECONDS + 60))
@@ -763,20 +829,64 @@ onboard_bb() {
     bb machine provider-cli status "$node" --json 2>/dev/null | fpy bb-provider-summary >&2 || true
 }
 
+# Laptop: connect to HOST with a host key that the user confirmed. The invite token and the dotfiles go to
+# whatever answers, so an unknown key needs a yes at the terminal or a matching --host-key. Uses host,
+# host_key, ssh_cmd, and ssh_any (ssh_cmd without strict checking) of cmd_onboard.
+onboard_host_key() {
+    local work known file prints answer=""
+    scratch; work="$SCRATCH"
+    if "${ssh_cmd[@]}" -- "$host" true </dev/null 2> "$work/err"; then return 0; fi
+    if ! grep -q 'host key is known for .* and you have requested strict checking' "$work/err"; then
+        cat "$work/err" >&2
+        ! grep -q 'IDENTIFICATION HAS CHANGED' "$work/err" ||
+            fail "the host key of $host changed. If you rebuilt the machine, remove the old key with ssh-keygen -R and run this again."
+        fail "ssh $host does not answer"
+    fi
+    # Only read the key: no login, and nothing goes into the user's known_hosts yet.
+    known="$work/known_hosts"
+    "${ssh_any[@]}" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known" -o GlobalKnownHostsFile=/dev/null \
+        -o PreferredAuthentications=none -o ControlPath=none -- "$host" true </dev/null >/dev/null 2>&1 || true
+    [[ -s "$known" ]] || fail "could not read the host key of $host"
+    prints=$(ssh-keygen -lf "$known" | awk '{ print $2 }' | sort -u)
+    if [[ -n "$host_key" ]]; then
+        [[ "$prints" == "$host_key" ]] || fail "the host key of $host is ${prints//$'\n'/ }, not $host_key"
+    else
+        printf 'The host key of %s is not known:\n' "$host" >&2
+        ssh-keygen -lf "$known" >&2
+        [[ -t 0 ]] || fail 'check it against the console of the provider, then pass --host-key SHA256:...'
+        printf 'Compare it with the console of the provider or with ssh-keygen -lf on the machine. Is it the same? [yes/N] ' >&2
+        IFS= read -r answer || true
+        [[ "$answer" == yes ]] || fail 'cancelled; nothing was sent to the machine'
+    fi
+    file=$("${ssh_cmd[@]}" -G -- "$host" </dev/null | awk '$1 == "userknownhostsfile" { print $2; exit }')
+    case "$file" in
+        "~/"*) file="$HOME/${file#"~/"}" ;;
+        /*) ;;
+        *) file="$HOME/.ssh/known_hosts" ;;
+    esac
+    mkdir -p "$(dirname "$file")"
+    # A last line without a newline would swallow the new entry.
+    if [[ -s "$file" && -n "$(tail -c 1 "$file")" ]]; then printf '\n' >> "$file"; fi
+    cat "$known" >> "$file"
+    "${ssh_cmd[@]}" -- "$host" true </dev/null || fail "ssh $host does not answer"
+}
+
 # Laptop: put HOST in the fleet. Each step converges, so a failed run is repaired by running the same
 # command again. The remote steps run as `bash -s` scripts on stdin: the login shell there can be fish.
 cmd_onboard() {
-    [[ $# -ge 2 ]] || fail 'usage: fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb]'
+    [[ $# -ge 2 ]] || fail 'usage: fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb] [--host-key SHA256:FINGERPRINT]'
     local host="$1" node="$2"; shift 2
     valid_ssh_host "$host" || fail 'invalid HOST'
     valid_name "$node" || fail 'invalid NAME'
-    local jump="" fleet_config="${FLEET_CONFIG_REPO:-$HOME/repos/fleet-config}" alias=1 bb=1
+    local jump="" host_key="" fleet_config="${FLEET_CONFIG_REPO:-$HOME/repos/fleet-config}" alias=1 bb=1
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --jump) valid_ssh_host "${2:-}" || fail 'invalid --jump'; jump="$2"; shift 2 ;;
             --fleet-config) fleet_config="${2:-}"; shift 2 ;;
             --no-alias) alias=0; shift ;;
             --no-bb) bb=0; shift ;;
+            --host-key) [[ "${2:-}" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail 'invalid --host-key (SHA256:..., as ssh-keygen -lf prints it)'
+                host_key="$2"; shift 2 ;;
             *) fail "unknown option $1" ;;
         esac
     done
@@ -791,11 +901,17 @@ cmd_onboard() {
     [[ "$dotfiles_name" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._+-]*$ ]] || fail 'cannot read your name for the dotfiles; set DOTFILES_NAME (letters, digits, space, . _ + -)'
     [[ "$dotfiles_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail 'cannot read your email for the dotfiles; set DOTFILES_EMAIL'
     load_config
-    local ssh_cmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new)
+    if [[ "$bb" == 1 ]]; then
+        need_python
+        onboard_bb_url
+    fi
+    local ssh_cmd=(ssh -o BatchMode=yes)
     [[ -z "$jump" ]] || ssh_cmd+=(-J "$jump")
+    local ssh_any=("${ssh_cmd[@]}")
+    ssh_cmd+=(-o StrictHostKeyChecking=yes)
 
     printf '== ssh %s\n' "$host" >&2
-    "${ssh_cmd[@]}" -- "$host" true </dev/null || fail "ssh $host does not answer"
+    onboard_host_key
 
     printf '== fleet enrollment\n' >&2
     local rc=0
@@ -2055,6 +2171,28 @@ elif cmd == 'ssh-hosts-add':
     json.loads(new)
     atomic(path, new, os.stat(path).st_mode & 0o777)
     print('added')
+elif cmd == 'machine-known':
+    sys.exit(0 if any(m['name'] == a[1] for m in load(a[0])['machines']) else 1)
+elif cmd == 'live-certificates':
+    # The decimal serials of the live certificates of a[1], from /v1/machines?all=1.
+    for m in load(a[0])['machines']:
+        if 'certificates' not in m:
+            sys.exit('fleet: the broker does not list all certificates of a machine; deploy the current fleet-config broker')
+        if m['name'] == a[1]:
+            for serial in m['certificates']:
+                if not re.fullmatch(r'[0-9]{1,50}', serial):
+                    sys.exit('fleet: the broker sent an invalid serial')
+                print(serial)
+elif cmd == 'bb-host-ids':
+    for h in load(a[0]):
+        if h.get('name') == a[1] and re.fullmatch(r'host_[A-Za-z0-9]+', h.get('id', '')):
+            print(h['id'])
+elif cmd == 'bb-machine-url':
+    # The address that bb puts in the enrollment command of a new machine, from bb settings show --json.
+    url = (json.load(sys.stdin).get('serverAccess') or {}).get('effectiveUrl') or ''
+    if not re.fullmatch(r'https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?', url):
+        sys.exit('no usable machine address')
+    print(url.rstrip('/'))
 elif cmd == 'bb-host-status':
     # The status of the host named a[1] in the JSON of `bb machine list --json`, or nothing.
     for h in load(a[0]):
@@ -2154,7 +2292,7 @@ else:
 PY
 )
 
-need_python() { command -v python3 >/dev/null 2>&1 || fail 'python3 is required for the actl commands'; }
+need_python() { command -v python3 >/dev/null 2>&1 || fail 'python3 is required for this command'; }
 fpy() { python3 -c "$FLEET_PY" "$@"; }
 valid_worker_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,59}$ ]]; }
 valid_nkey() { [[ "$1" =~ ^U[A-Z2-7]{55}$ ]]; }
@@ -3183,7 +3321,8 @@ case "$command" in
     onboard) cmd_onboard "$@" ;;
     invite) cmd_invite "$@" ;;
     login) cmd_login "$@" ;;
-    ephemeral) cmd_ephemeral "$@" ;;
+    kill) cmd_kill "$@" ;;
+    ephemeral) fail 'fleet ephemeral is off: it gave a temporary machine the same access as your own machines' ;;
     revoke) cmd_revoke "$@" ;;
     renew) cmd_renew "$@" ;;
     trust) cmd_trust "$@" ;;

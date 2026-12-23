@@ -161,3 +161,7 @@ A secret source in the broker policy can now be an `op://` reference as well as 
 ## Addendum 2026-10-21: every Fleet vault reference
 
 The broker now serves any `op://` reference in a vault of `--op-vaults` (only `Fleet`) to every fleet machine, with no entry in `secrets.json` (fleet-config `ae76cc5`). Before, `GET /v1/secrets?ref=` returned 404 for a reference without an entry, so each new Fleet item needed a policy edit and a broker deploy, and a machine without a signed-in `op` (for example spark-p running `wcie-codex`) could not read the item until then. The `Fleet` vault holds only fleet secrets, and the service account can read only that vault, so an entry for each item added a step but no protection. An entry still applies to its exact reference: its machine patterns and `admin_only` still limit it. Ephemeral workers do not get this rule; their ticket must still name each secret. A reference to an item that does not exist now gives 503 (the `op read` fails), not 404.
+
+## Addendum 2026-12-23: a policy entry for each Fleet item
+
+This replaces the addendum "every Fleet vault reference" of 2026-10-21. A shared or stolen machine could read every item in the vault, so the broker now refuses a reference that no entry in `secrets.json` covers. An entry with `"pattern": true` covers a family of items, such as one deploy key for each repository. The broker logs each refusal with the item and the machine.

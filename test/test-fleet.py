@@ -752,19 +752,20 @@ class FleetLaptop(FleetBase):
     def test_invite_prints_a_pinned_join_command(self):
         self.init()
         repo, sha = self.source_repo()
-        result = self.fleet('invite', 'box', '--san', 'box.example', '--ephemeral', '--no-trust', FLEET_SOURCE=str(repo))
+        result = self.fleet('invite', 'box', '--san', 'box.example', '--dotfiles', '--no-trust', FLEET_SOURCE=str(repo))
         self.assertEqual(result.returncode, 0, result.stderr)
         line = result.stdout.strip().splitlines()[-1]
         self.assertTrue(line.startswith("bash -c 'exec bash <(curl -fsSL \"$0\") \"$@\"' "))
         self.assertIn(f'https://raw.githubusercontent.com/owner/dots/{sha}/join.sh', line)
         for part in ['--repo owner/dots', f'--ref {sha}', '--name box', '--ca-url https://ca.example',
-                     f'--fingerprint {"ab" * 32}', f'--token {TOKEN}', '--ephemeral', '--no-trust']:
+                     f'--fingerprint {"ab" * 32}', f'--token {TOKEN}', '--dotfiles', '--no-trust']:
             self.assertIn(part, line)
         token = [c for c in self.calls() if c[:2] == ['ca', 'token']][0]
         self.assertEqual(token[token.index('--not-after') + 1], '15m')
         seen = json.loads((self.home / 'token-seen.json').read_text())
         self.assertEqual(seen['sans'], ['box', 'box.example'])
         self.assertFalse(Path(seen['key_path']).exists())
+        self.assertIn('unknown option', self.fleet('invite', 'box', '--ephemeral', FLEET_SOURCE=str(repo)).stderr)
 
     def test_invite_refuses_an_unpushed_commit(self):
         self.init()
@@ -793,6 +794,9 @@ esac
     FAKE_BB = """#!/bin/sh
 echo "$*" >> "$HOME/bb.log"
 case "$1 $2" in
+    "settings show")
+        [ -e "$HOME/bb-down" ] && exit 1
+        printf '{"serverAccess": {"effectiveUrl": "%s"}}' "$(cat "$HOME/bb-url" 2>/dev/null || echo https://bb.example)" ;;
     "machine list") cat "$HOME/bb-hosts.json" 2>/dev/null || echo '[]' ;;
     "machine create")
         printf 'On macOS or Linux, run:\\ncurl -sSL --fail-with-body -H '"'"'X-BB-Enrollment: SECRETBBTOKEN'"'"' '"'"'http://127.0.0.1:38900/install.sh'"'"' | sh\\nThis command expires at 1:08:49 PM.\\nFollowing machine host_test1\\n' >&2
@@ -920,6 +924,7 @@ echo "gh: no clone" >&2; exit 1
     def bb_tunnel(self):
         tunnels = self.home / '.config/fleet/tunnels'
         tunnels.mkdir(parents=True)
+        (self.home / 'bb-url').write_text('http://127.0.0.1:38900')
         (tunnels / 'bb').write_text('mode=client\nlisten=127.0.0.1:38900\nto=203.0.113.9:8461\npeer=fleet-command\nallow=\nvia=\nvia_peer=\n')
 
     def fleet_config_repo(self):
@@ -1017,15 +1022,39 @@ echo "gh: no clone" >&2; exit 1
         (self.home / 'bb-hosts.json').write_text(json.dumps([{'id': 'host_x', 'name': 'box', 'status': 'connected'}]))
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.bb_calls(), ['machine list --json'])
+        self.assertEqual(self.bb_calls(), ['settings show --json', 'machine list --json'])
         self.assertFalse([1 for _, stdin in self.ssh_calls() if 'tunnel add bb' in stdin])
 
-    def test_onboard_skips_bb_without_a_tunnel_to_copy_and_with_no_bb(self):
+    def test_onboard_adds_the_machine_to_bb_at_its_own_address(self):
         self.onboard_setup()
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('bb', result.stderr)
-        self.bb_tunnel()
+        scripts = [stdin for _, stdin in self.ssh_calls()]
+        self.assertEqual(len([x for x in scripts if 'http_code' in x and 'https://bb.example/' in x]), 1)
+        self.assertFalse([x for x in scripts if 'tunnel add' in x])
+        self.assertIn('machine rename host_test1 box', self.bb_calls())
+
+    def test_onboard_makes_no_bb_machine_when_the_host_cannot_reach_bb(self):
+        self.onboard_setup()
+        (self.home / 'probe-code').write_text('000')
+        result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('does not reach bb at https://bb.example', result.stderr)
+        self.assertIn('--no-bb', result.stderr)
+        self.assertFalse([c for c in self.bb_calls() if c.startswith('machine create')])
+
+    def test_onboard_checks_bb_before_it_touches_the_host(self):
+        self.onboard_setup()
+        cases = [('bb-url', 'http://127.0.0.1:38900', 'no "bb" tunnel'), ('bb-url', "https://x/'; id #", 'machine address'),
+                 ('bb-down', '', 'machine address')]
+        for name, text, message in cases:
+            with self.subTest(text):
+                (self.home / name).write_text(text)
+                result = self.fleet('onboard', 'ubuntu@box.example', 'box', **self.onboard_env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.ssh_calls(), [])
+        (self.home / 'bb.log').unlink()
         result = self.fleet('onboard', 'ubuntu@box.example', 'box', '--no-bb', **self.onboard_env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.bb_calls(), [])
@@ -1386,50 +1415,250 @@ class FleetEphSocket(FleetBase):
 
 
 class FleetEphemeral(FleetBase):
-    def start(self, *extra):
-        runtime = self.home / 'run'
-        self.stderr_path = self.home / 'ephemeral.err'
-        stderr = self.stderr_path.open('w')
-        self.addCleanup(stderr.close)
-        proc = subprocess.Popen(['bash', str(SCRIPT), 'ephemeral', 'pod-1', '--ca-url', 'https://ca.example',
-                                 '--fingerprint', 'ab' * 32, *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=stderr, text=True, env=dict(self.env, XDG_RUNTIME_DIR=str(runtime)))
-        self.addCleanup(proc.stdout.close)
-        proc.stdin.write(TOKEN + '\n')
-        proc.stdin.close()
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        line = proc.stdout.readline()
-        self.assertIn('ephemeral identity pod-1 is active', line, self.stderr_path.read_text())
-        return proc, runtime
-
-    def test_ephemeral_identity_lives_in_memory_and_is_removed_on_exit(self):
-        keys = self.home / '.ssh/authorized_keys'
-        keys.parent.mkdir(mode=0o700)
-        keys.write_text('ssh-ed25519 AAAAEXISTING laptop\n')
-        proc, runtime = self.start()
-        state = [p for p in runtime.iterdir() if p.name.startswith('fleet-ephemeral.')]
-        self.assertEqual(len(state), 1)
-        self.assertTrue((state[0] / 'state/fleet/node.key').exists())
-        self.assertFalse(self.state.exists())
-        fragment = (self.home / '.ssh/fleet/config').read_text()
-        self.assertIn(str(state[0]), fragment)
-        self.assertIn('# BEGIN fleet', keys.read_text())
-        proc.terminate()
-        self.assertEqual(proc.wait(timeout=20), 0, self.stderr_path.read_text())
-        self.assertNotIn('Terminated', self.stderr_path.read_text())
-        self.assertFalse(state[0].exists())
-        self.assertFalse((self.home / '.ssh/fleet').exists())
-        self.assertEqual(keys.read_text(), 'ssh-ed25519 AAAAEXISTING laptop\n')
-        revoke = [c for c in self.calls() if c[:2] == ['ca', 'revoke']]
-        self.assertEqual(len(revoke), 1)
-        self.assertIn('--cert', revoke[0])
-
-    def test_ephemeral_refuses_a_persistent_enrollment(self):
-        self.enroll()
-        result = self.fleet('ephemeral', 'pod-1', '--ca-url', 'https://ca.example', '--fingerprint', 'ab' * 32,
-                            stdin=TOKEN + '\n')
+    def test_ephemeral_is_refused(self):
+        result = self.fleet('ephemeral', 'pod-1', '--ca-url', 'https://ca.example', '--fingerprint', 'ab' * 32, stdin=TOKEN + '\n')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('persistent', result.stderr)
+        self.assertIn('fleet ephemeral is off', result.stderr)
+        self.assertEqual(self.calls(), [])
+
+
+class FleetKill(FleetBase):
+    # The broker answers from machines.json. `step ca revoke SERIAL` removes the serial there, and the
+    # first renewal in renewals.json, if any, adds a new one, as a machine that renews at that moment.
+    CURL = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['HOME'])
+assert sys.argv[-1].endswith('/v1/machines?all=1'), sys.argv
+if (home / 'broker-down').exists(): sys.exit(22)
+print((home / 'machines.json').read_text())
+'''
+    REVOKE = r'''
+if a[:2] == ['ca', 'revoke']:
+    home = Path(os.environ['HOME'])
+    if (home / 'revoke-fails').exists(): sys.exit(1)
+    data = json.loads((home / 'machines.json').read_text())
+    renewals = json.loads((home / 'renewals.json').read_text()) if (home / 'renewals.json').exists() else []
+    for m in data['machines']:
+        if a[2] in m['certificates']:
+            m['certificates'].remove(a[2])
+            if renewals: m['certificates'].append(renewals.pop(0))
+    (home / 'machines.json').write_text(json.dumps(data))
+    (home / 'renewals.json').write_text(json.dumps(renewals))
+'''
+    BB = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home, a = Path(os.environ['HOME']), sys.argv[1:]
+with open(home / 'bb.log', 'a') as f: f.write(' '.join(a) + '\\n')
+hosts = json.loads((home / 'bb-hosts.json').read_text())
+if a[:2] == ['machine', 'list']:
+    print(json.dumps(hosts))
+elif a[:2] == ['machine', 'remove']:
+    stuck = (home / 'bb-stuck').read_text() if (home / 'bb-stuck').exists() else ''
+    if stuck == 'connected' or stuck == 'cleanup' and '--force' not in a: sys.exit(1)
+    if stuck != 'slow': (home / 'bb-hosts.json').write_text(json.dumps([h for h in hosts if h['id'] != a[2]]))
+'''
+
+    def setUp(self):
+        super().setUp()
+        self.fleet('init', '--ca-url', 'https://ca.example', '--fingerprint', 'ab' * 32, '--enroll-item', 'op://Vault/Enroll')
+        self.enroll()
+        self.log.unlink()
+        (self.home / 'bin/step').write_text(STEP_STUB + self.REVOKE)
+        for name, body in (('curl', self.CURL), ('bb', self.BB), ('sleep', '#!/bin/sh\n')):
+            (self.home / 'bin' / name).write_text(body)
+            (self.home / 'bin' / name).chmod(0o700)
+        self.write('machines.json', {'machines': [{'name': 'box', 'certificates': ['11', '12']},
+                                                  {'name': 'other', 'certificates': ['21']}]})
+        self.write('bb-hosts.json', [{'id': 'host_a', 'name': 'box'}, {'id': 'host_b', 'name': 'other'}])
+        self.env['FLEET_KILL_WAIT'] = '0'
+
+    def write(self, name, value):
+        (self.home / name).write_text(json.dumps(value))
+
+    def read(self, name):
+        return json.loads((self.home / name).read_text())
+
+    def revoked(self):
+        return [c[2] for c in self.calls() if c[:2] == ['ca', 'revoke']]
+
+    def test_kill_revokes_every_certificate_and_removes_the_bb_machine(self):
+        result = self.fleet('kill', 'box', '--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revoked(), ['11', '12'])
+        self.assertEqual(self.read('machines.json')['machines'][1]['certificates'], ['21'])
+        self.assertEqual([h['id'] for h in self.read('bb-hosts.json')], ['host_b'])
+        self.assertNotIn(TOKEN, result.stdout + result.stderr)
+        for left in ('SSH certificates', 'Tailscale', 'Claude', 'secret'):
+            self.assertIn(left, result.stdout)
+
+    def test_kill_follows_a_machine_that_renews_meanwhile(self):
+        self.write('renewals.json', ['13', '14'])
+        result = self.fleet('kill', 'box', '--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revoked(), ['11', '12', '13', '14'])
+
+    def test_kill_removes_from_bb_even_when_a_revocation_fails(self):
+        (self.home / 'revoke-fails').write_text('')
+        result = self.fleet('kill', 'box', '--yes')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('still has live certificates: 11 12', result.stderr)
+        self.assertIn('not fully cut off', result.stderr)
+        self.assertEqual([h['id'] for h in self.read('bb-hosts.json')], ['host_b'])
+
+    def test_kill_skips_a_bb_cleanup_that_failed(self):
+        (self.home / 'bb-stuck').write_text('cleanup')
+        self.assertEqual(self.fleet('kill', 'box', '--yes').returncode, 0)
+        self.assertEqual([h['id'] for h in self.read('bb-hosts.json')], ['host_b'])
+
+    def test_kill_reports_a_machine_that_bb_still_lists(self):
+        # bb answers a slow removal with success, and ends the machine's key only when it is done.
+        for stuck in ('connected', 'slow'):
+            with self.subTest(stuck):
+                (self.home / 'bb-stuck').write_text(stuck)
+                result = self.fleet('kill', 'box', '--yes')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('its key can still work', result.stderr)
+
+    def test_kill_asks_first(self):
+        for answer in ('', 'n\n'):
+            result = self.fleet('kill', 'box', stdin=answer)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('revoke 2 live certificates', result.stderr)
+        self.assertEqual(self.revoked(), [])
+        self.assertEqual(self.fleet('kill', 'box', stdin='y\n').returncode, 0)
+
+    def test_kill_refuses_this_machine_and_unknown_names(self):
+        for args, message in ((['node-1.fleet'], 'fleet uninstall'), (['bxo'], 'neither the broker nor bb knows'),
+                              ([], 'usage'), (['box', 'other'], 'usage'), (['--all'], 'usage')):
+            result = self.fleet('kill', *args, *(['--yes'] if args else []))
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(message, result.stderr)
+        self.assertEqual(self.revoked(), [])
+
+    def test_kill_removes_a_machine_that_only_bb_still_knows(self):
+        self.write('bb-hosts.json', [{'id': 'host_z', 'name': 'oldbox'}])
+        result = self.fleet('kill', 'oldbox', '--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read('bb-hosts.json'), [])
+
+    def test_kill_needs_a_broker_that_lists_all_certificates(self):
+        self.write('machines.json', {'machines': [{'name': 'box', 'serial_decimal': '12'}]})
+        result = self.fleet('kill', 'box', '--yes')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('deploy the current fleet-config broker', result.stderr)
+        self.assertEqual(self.revoked(), [])
+        (self.home / 'broker-down').write_text('')
+        self.assertNotEqual(self.fleet('kill', 'box', '--yes').returncode, 0)
+
+
+@unittest.skipUnless(Path('/usr/sbin/sshd').exists(), 'needs sshd')
+class OnboardHostKey(FleetBase):
+    """fleet onboard against a real sshd on loopback. Its forced command is a stub: nothing that onboard
+    sends runs on this host."""
+    FORCED = r'''#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$input" >> "{home}/received"
+case "$input" in *node.crt*) exit 0 ;; *"fleet status"*) echo "name: box" ;; esac
+exit 0
+'''
+
+    def setUp(self):
+        super().setUp()
+        self.fleet('init', '--ca-url', 'https://ca.example', '--fingerprint', 'ab' * 32, '--enroll-item', 'op://Vault/Enroll')
+        for key in ('host', 'host2', 'user'):
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.home / key)], check=True)
+        forced = self.home / 'forced'
+        forced.write_text(self.FORCED.format(home=self.home))
+        forced.chmod(0o700)
+        shutil.copy(self.home / 'user.pub', self.home / 'authorized')
+        self.port = free_port()
+        self.known = self.home / 'known_hosts'
+        (self.home / 'ssh_config').write_text(
+            f'Host box.example\n  HostName 127.0.0.1\n  Port {self.port}\n  IdentityFile {self.home}/user\n'
+            f'  IdentitiesOnly yes\n  UserKnownHostsFile {self.known}\n  StrictHostKeyChecking accept-new\n')
+        ssh = self.home / 'bin/ssh'
+        ssh.write_text(f'#!/bin/sh\nexec {shutil.which("ssh")} -F "{self.home}/ssh_config" "$@"\n')
+        ssh.chmod(0o700)
+        self.sshd('host')
+
+    def sshd(self, key):
+        config = self.home / 'sshd_config'
+        config.write_text(f'Port {self.port}\nListenAddress 127.0.0.1\nHostKey {self.home}/{key}\nPidFile none\n'
+                          f'AuthorizedKeysFile {self.home}/authorized\nStrictModes no\nUsePAM no\n'
+                          f'PasswordAuthentication no\nForceCommand {self.home}/forced\n')
+        proc = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(config)], stderr=subprocess.DEVNULL)
+        def stop():
+            proc.terminate()
+            proc.wait(timeout=10)
+        self.addCleanup(stop)
+        self.stop = stop
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(('127.0.0.1', self.port)) == 0:
+                    return
+            time.sleep(0.05)
+        self.fail('sshd did not start')
+
+    def fingerprint(self, key='host'):
+        return subprocess.run(['ssh-keygen', '-lf', str(self.home / f'{key}.pub')], check=True, capture_output=True,
+                              text=True).stdout.split()[1]
+
+    def onboard(self, *extra, **kwargs):
+        return self.fleet('onboard', 'box.example', 'box', '--no-bb', '--no-alias', *extra, DOTFILES_NAME='T',
+                          DOTFILES_EMAIL='t@example.com', **kwargs)
+
+    def test_an_unknown_key_without_a_terminal_is_shown_and_refused(self):
+        result = self.onboard(stdin='yes\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(self.fingerprint(), result.stderr)
+        self.assertIn('--host-key', result.stderr)
+        self.assertFalse((self.home / 'received').exists())
+        self.assertFalse(self.known.exists())
+
+    def test_a_matching_fingerprint_is_accepted_and_kept(self):
+        self.known.write_text('other.example ssh-ed25519 AAAA')
+        result = self.onboard('--host-key', self.fingerprint())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.known.read_text().splitlines()
+        self.assertEqual(lines[0], 'other.example ssh-ed25519 AAAA')
+        self.assertIn(f'[127.0.0.1]:{self.port} ssh-ed25519', lines[1])
+        self.assertEqual(self.onboard().returncode, 0)
+        self.assertEqual(self.known.read_text().splitlines(), lines)
+
+    def test_another_fingerprint_is_refused(self):
+        result = self.onboard('--host-key', self.fingerprint('host2'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(self.fingerprint(), result.stderr)
+        self.assertFalse((self.home / 'received').exists())
+        self.assertFalse(self.known.exists())
+        self.assertIn('invalid --host-key', self.onboard('--host-key', 'MD5:aa').stderr)
+
+    def test_a_changed_key_is_refused_even_with_its_fingerprint(self):
+        self.assertEqual(self.onboard('--host-key', self.fingerprint()).returncode, 0)
+        (self.home / 'received').unlink()
+        self.stop()
+        self.sshd('host2')
+        result = self.onboard('--host-key', self.fingerprint('host2'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('changed', result.stderr)
+        self.assertFalse((self.home / 'received').exists())
+
+    def test_a_yes_at_the_terminal_accepts_the_key(self):
+        import pty
+        for answer, code in ((b'no\n', 1), (b'yes\n', 0)):
+            with self.subTest(answer):
+                ours, theirs = pty.openpty()
+                os.write(ours, answer)
+                result = subprocess.run(['bash', str(SCRIPT), 'onboard', 'box.example', 'box', '--no-bb', '--no-alias'],
+                                        stdin=theirs, capture_output=True, text=True, timeout=60,
+                                        env=dict(self.env, DOTFILES_NAME='T', DOTFILES_EMAIL='t@example.com'))
+                os.close(ours)
+                os.close(theirs)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(self.fingerprint(), result.stderr)
+                self.assertEqual((self.home / 'received').exists(), code == 0)
 
 
 class FleetStateDir(FleetBase):
@@ -4191,8 +4420,7 @@ class TestEnvironment(unittest.TestCase):
             for path in live.values():
                 path.write_text('')
             env = dict(os.environ, **{name: str(path) for name, path in live.items()})
-            result = subprocess.run([sys.executable, __file__, 'Fleet.test_linux_sockets_stay_under_the_test_home',
-                                     'FleetEphemeral'], capture_output=True, text=True, env=env, timeout=240)
+            result = subprocess.run([sys.executable, __file__, 'Fleet.test_linux_sockets_stay_under_the_test_home'], capture_output=True, text=True, env=env, timeout=240)
             for path in live.values():
                 self.assertTrue(path.exists(), path)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -30,7 +30,7 @@ shutil.copy(path, out)
 
 RECORDER = r'''#!/bin/sh
 printf '%s\n' "$0 $*" >> "$JOIN_LOG"
-if [ "$1" = enroll ] || [ "$1" = ephemeral ]; then
+if [ "$1" = enroll ]; then
     printf 'stdin=%s\n' "$(cat)" >> "$JOIN_LOG"
 fi
 '''
@@ -50,7 +50,7 @@ class Join(unittest.TestCase):
         fleet.parent.mkdir(parents=True)
         fleet.write_text(RECORDER)
         (self.tree / REF / 'bootstrap.sh').write_text(
-            '#!/bin/sh\nprintf "bootstrap\\n" >> "$JOIN_LOG"\nmkdir -p "$HOME/.local/bin"\n'
+            '#!/bin/sh\nprintf "bootstrap %s\\n" "$DOTFILES_REF" >> "$JOIN_LOG"\nmkdir -p "$HOME/.local/bin"\n'
             f'cp "{fleet}" "$HOME/.local/bin/fleet"\nchmod 755 "$HOME/.local/bin/fleet"\n')
         self.log = self.home / 'join.log'
         self.curl_log = self.home / 'curl.log'
@@ -96,21 +96,13 @@ class Join(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.urls(), [f'https://raw.githubusercontent.com/owner/dots/{REF}/bootstrap.sh'])
         lines = self.lines()
-        self.assertEqual(lines[0], 'bootstrap')
+        self.assertEqual(lines[0], f'bootstrap {REF}')
         self.assertTrue(lines[1].startswith(f'{self.home}/.local/bin/fleet enroll box'))
 
-    def test_ephemeral_runs_a_pinned_copy_in_the_foreground(self):
-        installed = self.home / '.local/bin/fleet'
+    def test_ephemeral_is_refused(self):
         result = self.join('--ephemeral')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(installed.exists())
-        lines = self.lines()
-        program, command = lines[0].split(' ', 2)[:2]
-        self.assertEqual(command, 'ephemeral')
-        self.assertNotEqual(program, str(installed))
-        self.assertFalse(Path(program).exists())
-        self.assertEqual(lines[1], f'stdin={TOKEN}')
-        self.assertEqual(len(lines), 2)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.urls(), self.lines()), ([], []))
 
     def test_invalid_inputs_are_rejected_before_any_download(self):
         for label, kwargs in {'ref': {'ref': 'main'}, 'token': {'token': 'not-a-token'}}.items():
