@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -150,6 +151,190 @@ class BbBackup(unittest.TestCase):
         result = self.run_script('install', URL)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('FileVault', result.stderr)
+
+
+RCLONE = shutil.which('rclone')
+AGE = shutil.which('age')
+KEYGEN = shutil.which('age-keygen')
+
+# The real rclone, with a log and a way to fail or to damage one step.
+RCLONE_WRAPPER = r'''#!/bin/sh
+echo "$*" >> "$HOME/rclone.log"
+if [ -e "$HOME/rclone-fails" ]; then
+    case "$*" in $(cat "$HOME/rclone-fails")) echo "Failed: couldn't fetch token: invalid_grant" >&2; exit 1 ;; esac
+fi
+if [ -e "$HOME/upload-damaged" ] && [ "$1" = cat ]; then echo damaged; exit 0; fi
+exec @RCLONE@ "$@"
+'''
+
+
+@unittest.skipUnless(RCLONE and AGE and KEYGEN, 'needs rclone and age')
+class Drive(BbBackup):
+    """The off-site copy, with the real rclone and age. The remote is a local folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub('rclone', RCLONE_WRAPPER.replace('@RCLONE@', RCLONE))
+        (self.bin / 'age').symlink_to(AGE)
+        self.stub('osascript', '#!/bin/sh\necho "$*" >> "$HOME/osascript.log"\n')
+        self.identity = subprocess.run([KEYGEN], capture_output=True, text=True, check=True).stdout
+        self.conf = self.home / '.config/bb-backup'
+        self.conf.mkdir(parents=True)
+        recipient = subprocess.run([KEYGEN, '-y'], input=self.identity, capture_output=True, text=True, check=True).stdout
+        (self.conf / 'recipients.txt').write_text(recipient)
+        self.remote = self.home / 'remote'
+        self.remote.mkdir()
+        (self.conf / 'rclone.conf').write_text(f'[off]\ntype = alias\nremote = {self.remote}\n')
+        self.settings()
+        self.folder = self.remote / 'bb'
+
+    def settings(self, **changes):
+        values = {'remote': 'off:bb', 'recipients': '~/.config/bb-backup/recipients.txt',
+                  'rclone_config': '~/.config/bb-backup/rclone.conf', **changes}
+        (self.conf / 'drive.conf').write_text('# comment\n' + ''.join(f'{k}={v}\n' for k, v in values.items() if v))
+
+    def remote_names(self):
+        return sorted(p.name for p in self.folder.iterdir()) if self.folder.exists() else []
+
+    def remote_old(self, *days, marker=True):
+        self.folder.mkdir(exist_ok=True)
+        for day in days:
+            name = f'bb-server-202001{day:02}T000000Z.tar.gz.age'
+            (self.folder / name).write_text('old')
+            if marker:
+                (self.folder / f'{name}.sha256').write_text('old')
+
+    def restore(self, *args, identity=None):
+        return subprocess.run(['bash', str(SCRIPT), 'drive', 'restore', *args], env=self.env, capture_output=True,
+                              text=True, timeout=60, input=self.identity if identity is None else identity)
+
+    def test_run_uploads_an_encrypted_copy_that_restores(self):
+        result = self.run_script('run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name = self.copies()[0]
+        self.assertEqual(self.remote_names(), [f'{name}.age', f'{name}.age.sha256'])
+        self.assertTrue((self.folder / f'{name}.age').read_bytes().startswith(b'age-encryption.org/v1'))
+        self.assertEqual([p.name for p in self.dir.iterdir()], [name])
+        out = self.home / 'restored.tar.gz'
+        result = self.restore('-o', str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('database ok, 20 threads', result.stdout)
+        self.assertEqual(out.read_bytes(), (self.dir / name).read_bytes())
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        self.assertNotEqual(self.restore('-o', str(out)).returncode, 0)
+        self.assertEqual([p.name for p in self.dir.iterdir()], [name])
+
+    def test_the_drive_keeps_as_many_copies_and_deletes_older_leftovers(self):
+        self.remote_old(1, marker=False)
+        self.remote_old(2, 3, 4)
+        self.remote_old(5, marker=False)
+        (self.folder / 'other.txt').write_text('mine')
+        self.assertEqual(self.run_script('run', BB_BACKUP_KEEP='2').returncode, 0)
+        kept = self.remote_names()
+        # Copy 5 has no marker, so it does not count as one of the two.
+        self.assertEqual([n for n in kept if '2020010' in n],
+                         ['bb-server-20200104T000000Z.tar.gz.age', 'bb-server-20200104T000000Z.tar.gz.age.sha256',
+                          'bb-server-20200105T000000Z.tar.gz.age'])
+        self.assertIn('other.txt', kept)
+        self.assertEqual(len(kept), 6)
+
+    def test_a_failed_upload_keeps_the_local_copy_and_deletes_nothing(self):
+        self.remote_old(1, 2, 3)
+        before = self.remote_names()
+        for pattern in ('copyto*', 'cat*', '*sha256', 'lsf*'):
+            (self.home / 'rclone-fails').write_text(pattern)
+            result = self.run_script('run', BB_BACKUP_KEEP='1')
+            self.assertNotEqual(result.returncode, 0, pattern)
+            self.assertIn('invalid_grant', result.stderr)
+            self.assertEqual(len(self.copies()), 1)
+            self.assertTrue(set(before) <= set(self.remote_names()), pattern)
+        (self.home / 'rclone-fails').unlink()
+        (self.home / 'upload-damaged').touch()
+        time.sleep(1.1)
+        result = self.run_script('run', BB_BACKUP_KEEP='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('does not match', result.stderr)
+        self.assertTrue(set(before) <= set(self.remote_names()))
+        newest = self.copies()[-1]
+        self.assertNotIn(f'{newest}.age.sha256', self.remote_names())
+
+    def test_drive_settings_are_checked_before_an_upload(self):
+        self.run_script('run')
+        (self.home / 'rclone.log').unlink()
+        for bad in ({'remote': ''}, {'remote': 'off:'}, {'remote': 'off:../x'}, {'remote': '--config=x:y'},
+                    {'recipients': ''}, {'recipients': '~/none'}, {'rclone_config': '~/none'}, {'typo': 'x'}):
+            self.settings(**bad)
+            result = self.run_script('drive', 'upload')
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertIn('drive.conf', result.stderr)
+        self.assertFalse((self.home / 'rclone.log').exists())
+
+    def test_the_password_command_reaches_rclone(self):
+        self.settings(rclone_password_command='secret-tool get "a b"')
+        self.stub('rclone', '#!/bin/sh\nenv | grep ^RCLONE_ > "$HOME/rclone.env"\nexit 1\n')
+        self.run_script('drive', 'status')
+        env = (self.home / 'rclone.env').read_text()
+        self.assertIn('RCLONE_PASSWORD_COMMAND=secret-tool get "a b"\n', env)
+        self.assertIn('RCLONE_ASK_PASSWORD=false\n', env)
+
+    def test_status_reports_both_places(self):
+        self.assertIn('no complete copy', self.run_script('drive', 'status').stderr)
+        self.run_script('run')
+        result = self.run_script('status')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 2)
+        for path in self.folder.iterdir():
+            path.unlink()
+        self.remote_old(1)
+        result = self.run_script('status')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('older than 30 hours', result.stderr)
+        # A missing local copy must not hide the state of the Drive.
+        shutil.rmtree(self.dir)
+        result = self.run_script('status')
+        self.assertIn('there is no copy', result.stderr)
+        self.assertIn('older than 30 hours', result.stderr)
+        # A leftover without its marker is not a copy.
+        (self.home / 'rclone-fails').write_text('lsf*')
+        self.assertIn('invalid_grant', self.run_script('drive', 'status').stderr)
+
+    def test_restore_refuses_a_changed_copy_and_a_wrong_key(self):
+        self.run_script('run')
+        other = subprocess.run([KEYGEN], capture_output=True, text=True, check=True).stdout
+        self.assertNotEqual(self.restore(identity=other).returncode, 0)
+        self.assertNotEqual(self.restore(identity='').returncode, 0)
+        file = next(self.folder.glob('*.age'))
+        file.write_bytes(file.read_bytes() + b'x')
+        result = self.restore()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('does not match', result.stderr)
+        self.assertEqual([p.name for p in self.dir.iterdir()], self.copies())
+
+    def test_restore_takes_a_named_copy(self):
+        self.run_script('run')
+        name = self.remote_names()[0]
+        self.remote_old(1)
+        self.assertEqual(self.restore(name).returncode, 0)
+        for bad in ('bb-server-20200101T000000Z.tar.gz.age', 'bb-server-20210101T000000Z.tar.gz.age', '../x', 'a', '-x'):
+            self.assertNotEqual(self.restore(bad).returncode, 0, bad)
+
+    def test_watch_notifies_only_about_a_problem(self):
+        self.assertEqual(self.run_script('drive', 'watch').returncode, 0)
+        plist = self.home / 'Library/LaunchAgents/dev.fleet.bb-backup-watch.plist'
+        job = plistlib.loads(plist.read_bytes())
+        self.assertEqual(job['ProgramArguments'][1:], ['drive', 'notify'])
+        self.run_script('run')
+        self.assertEqual(self.run_script('drive', 'notify').returncode, 0)
+        self.assertFalse((self.home / 'osascript.log').exists())
+        (self.home / 'rclone-fails').write_text('lsf*')
+        self.assertNotEqual(self.run_script('drive', 'notify', BB_BACKUP_RETRY_SECONDS='0').returncode, 0)
+        self.assertIn('display notification', (self.home / 'osascript.log').read_text())
+        self.assertEqual(self.run_script('remove').returncode, 0)
+        self.assertFalse(plist.exists())
+
+    def test_watch_needs_drive_settings(self):
+        (self.conf / 'drive.conf').unlink()
+        self.assertNotEqual(self.run_script('drive', 'watch').returncode, 0)
 
 
 if __name__ == '__main__':

@@ -8,22 +8,42 @@ KEEP="${BB_BACKUP_KEEP:-14}"
 MAX_AGE_HOURS=30
 LABEL=dev.fleet.bb-backup
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+WATCH_LABEL=dev.fleet.bb-backup-watch
+WATCH_PLIST="$HOME/Library/LaunchAgents/$WATCH_LABEL.plist"
 SELF="$HOME/.local/bin/bb-backup"
+CONF="$HOME/.config/bb-backup/drive.conf"
 
 fail() { printf 'bb-backup: %s\n' "$*" >&2; exit 1; }
 
 usage() {
     cat <<'EOF'
-usage: bb-backup run                  export from BB_SERVER_URL, check the copy, delete old copies
+usage: bb-backup run                  export from BB_SERVER_URL, check the copy, delete old copies,
+                                      and upload it when drive.conf exists
        bb-backup check [FILE]         restore a copy (default: the newest) to a temporary folder and
                                       open its database. It does not start a server.
        bb-backup status               fail when the newest copy is older than 30 hours
        bb-backup install SERVER_URL   macOS: run it each day at 04:23 with launchd
-       bb-backup remove               stop the daily run and keep the copies
+       bb-backup remove               stop the daily run and the daily watch, and keep the copies
+
+       bb-backup drive upload [FILE]  encrypt a copy (default: the newest) and upload it
+       bb-backup drive status         fail when the newest uploaded copy is older than 30 hours
+       bb-backup drive restore [-o FILE] [NAME]
+                                      download a copy (default: the newest), decrypt it with the age
+                                      identity on stdin, and check it. Only -o keeps the result.
+       bb-backup drive watch          macOS: check the uploads each day at 10:07 and notify about a
+                                      problem. Run it on another machine than the daily run.
 
 Copies are in ~/.local/share/bb-backup (BB_BACKUP_DIR), 14 of them (BB_BACKUP_KEEP). A copy is not
 encrypted and holds the credentials of the server: use a machine with an encrypted disk.
 Not in a copy: thread files and worktrees.
+
+~/.config/bb-backup/drive.conf turns the uploads on. It has KEY=VALUE lines:
+  remote                   the rclone remote and a folder that only bb-backup uses, such as drive:bb-backup
+  recipients               the file with the age public keys. Keep the identity off this machine.
+  rclone_config            optional: the rclone configuration file
+  rclone_password_command  optional: the command that prints the password of that file
+Uploads keep BB_BACKUP_KEEP copies too. A deleted upload does not go to the trash of Google Drive,
+because the trash counts against the storage.
 EOF
 }
 
@@ -57,6 +77,8 @@ check_copy() {
     rm -rf "$restored"
 }
 
+valid_keep() { [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || fail 'BB_BACKUP_KEEP must be a number above 0'; }
+
 need_tools() {
     command -v bb >/dev/null || fail 'bb is not installed'
     command -v sqlite3 >/dev/null || fail 'sqlite3 is not installed'
@@ -71,7 +93,7 @@ start_work() {
 
 cmd_run() {
     valid_url "${BB_SERVER_URL:-}" || fail 'set BB_SERVER_URL to the address of the bb server'
-    [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || fail 'BB_BACKUP_KEEP must be a number above 0'
+    valid_keep
     need_tools
     start_work
     local name file count rc=0
@@ -87,6 +109,8 @@ cmd_run() {
     if (( count > KEEP )); then
         copies | head -n "$((count - KEEP))" | while IFS= read -r file; do rm -f "$file"; done
     fi
+    # The local copy is complete before the upload starts, so a failed upload loses nothing here.
+    [[ ! -e "$CONF" ]] || drive_upload "$DIR/$name"
 }
 
 cmd_check() {
@@ -98,6 +122,13 @@ cmd_check() {
 }
 
 cmd_status() {
+    local rc=0
+    ( local_status ) || rc=1
+    [[ ! -e "$CONF" ]] || ( drive_status ) || rc=1
+    return "$rc"
+}
+
+local_status() {
     local file
     file=$(newest)
     [[ -n "$file" ]] || fail "there is no copy in $DIR"
@@ -105,47 +136,231 @@ cmd_status() {
     [[ -n "$(find "$file" -mmin "-$((MAX_AGE_HOURS * 60))")" ]] || fail "the newest copy is older than $MAX_AGE_HOURS hours; read $DIR/log"
 }
 
-cmd_install() {
-    [[ "$(uname -s)" == Darwin ]] || fail 'install works on macOS only; run bb-backup run from a systemd timer or cron'
-    valid_url "${1:-}" || fail 'usage: bb-backup install SERVER_URL'
-    [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || fail 'BB_BACKUP_KEEP must be a number above 0'
-    [[ "$DIR" =~ ^/[A-Za-z0-9\ ._/-]+$ ]] || fail 'BB_BACKUP_DIR must be a full path (letters, digits, space, . _ -)'
-    need_tools
-    fdesetup status 2>/dev/null | grep -q 'FileVault is On' || fail 'the disk is not encrypted; turn on FileVault first'
-    mkdir -p "$DIR" "$(dirname "$PLIST")"
+# load_job LABEL PLIST HOUR MINUTE SERVER_URL ARG...: writes the job and starts its schedule.
+load_job() {
+    local label="$1" plist="$2" hour="$3" minute="$4" url="$5" arg args=""
+    shift 5
+    for arg in "$@"; do args+="<string>$arg</string>"; done
+    mkdir -p "$DIR" "$(dirname "$plist")"
     chmod 700 "$DIR"
-    cat > "$PLIST" <<EOF
+    cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>$LABEL</string>
-    <key>ProgramArguments</key><array><string>$SELF</string><string>run</string></array>
+    <key>Label</key><string>$label</string>
+    <key>ProgramArguments</key><array><string>$SELF</string>$args</array>
     <key>EnvironmentVariables</key><dict>
-        <key>BB_SERVER_URL</key><string>$1</string>
+        <key>BB_SERVER_URL</key><string>$url</string>
         <key>BB_BACKUP_DIR</key><string>$DIR</string>
         <key>BB_BACKUP_KEEP</key><string>$KEEP</string>
         <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     </dict>
-    <key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>23</integer></dict>
+    <key>StartCalendarInterval</key><dict><key>Hour</key><integer>$hour</integer><key>Minute</key><integer>$minute</integer></dict>
     <key>StandardOutPath</key><string>$DIR/log</string>
     <key>StandardErrorPath</key><string>$DIR/log</string>
 </dict>
 </plist>
 EOF
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST" || fail 'launchd did not accept the job'
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist" || fail 'launchd did not accept the job'
+}
+
+remove_job() {
+    launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
+    ! launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || fail "launchd still has the job $1; try again"
+    rm -f "$2"
+}
+
+valid_dir() { [[ "$DIR" =~ ^/[A-Za-z0-9\ ._/-]+$ ]] || fail 'BB_BACKUP_DIR must be a full path (letters, digits, space, . _ -)'; }
+
+cmd_install() {
+    [[ "$(uname -s)" == Darwin ]] || fail 'install works on macOS only; run bb-backup run from a systemd timer or cron'
+    valid_url "${1:-}" || fail 'usage: bb-backup install SERVER_URL'
+    valid_keep
+    valid_dir
+    need_tools
+    fdesetup status 2>/dev/null | grep -q 'FileVault is On' || fail 'the disk is not encrypted; turn on FileVault first'
+    load_job "$LABEL" "$PLIST" 4 23 "$1" run
+    [[ -e "$CONF" ]] || printf 'there is no %s, so nothing is uploaded\n' "$CONF"
     printf 'installed. Make the first copy now: launchctl kickstart gui/%s/%s, then bb-backup status\n' "$(id -u)" "$LABEL"
 }
 
 cmd_remove() {
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || fail 'launchd still has the daily run; try again'
-    rm -f "$PLIST"
-    printf 'the daily run is removed. The copies in %s stay.\n' "$DIR"
+    remove_job "$LABEL" "$PLIST"
+    remove_job "$WATCH_LABEL" "$WATCH_PLIST"
+    printf 'the daily jobs are removed. The copies in %s stay.\n' "$DIR"
+}
+
+# --- The encrypted copies on Google Drive, or on any other rclone remote ---
+
+NAME_PATTERN='bb-server-[0-9]{8}T[0-9]{6}Z\.tar\.gz'
+REMOTE=""
+RECIPIENTS=""
+
+sha256() { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi | cut -d ' ' -f 1; }
+
+# Reads drive.conf. It is data: nothing in it runs here, but rclone runs rclone_password_command.
+drive_settings() {
+    local line value
+    [[ -f "$CONF" ]] || fail "there is no $CONF; see bb-backup --help"
+    unset RCLONE_CONFIG RCLONE_PASSWORD_COMMAND
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        value="${line#*=}"
+        # shellcheck disable=SC2088
+        [[ "$value" != '~/'* ]] || value="$HOME/${value#??}"
+        case "$line" in
+            ''|'#'*) ;;
+            remote=*) REMOTE="$value" ;;
+            recipients=*) RECIPIENTS="$value" ;;
+            rclone_config=*) export RCLONE_CONFIG="$value" ;;
+            rclone_password_command=*) export RCLONE_PASSWORD_COMMAND="$value" ;;
+            *) fail "drive.conf has an unknown line: ${line%%=*}" ;;
+        esac
+    done < "$CONF"
+    # A folder, not the top of the remote: old copies there are deleted by name.
+    [[ "$REMOTE" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*:[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$REMOTE" != *..* ]] ||
+        fail 'drive.conf: remote must be REMOTE:FOLDER, such as drive:bb-backup'
+    REMOTE="${REMOTE%/}"
+    [[ -z "${RCLONE_CONFIG:-}" || -f "$RCLONE_CONFIG" ]] || fail "drive.conf: there is no $RCLONE_CONFIG"
+    export RCLONE_ASK_PASSWORD=false
+    command -v rclone >/dev/null || fail 'rclone is not installed'
+}
+
+# Lists the names of bb-backup in REMOTE, oldest first, into $work/names. A folder that does not exist is empty.
+drive_names() {
+    if ! rclone lsf --files-only "$REMOTE" </dev/null >"$work/list" 2>"$work/rclone.err"; then
+        grep -qi 'directory not found' "$work/rclone.err" || { cat "$work/rclone.err" >&2; return 1; }
+        : > "$work/list"
+    fi
+    grep -E "^$NAME_PATTERN\.age(\.sha256)?$" "$work/list" | LC_ALL=C sort -u > "$work/names" || true
+}
+
+# From $work/names: the copies whose checksum file is there. It is uploaded last, after the check.
+drive_complete() {
+    local name
+    while IFS= read -r name; do
+        [[ "$name" == *.age ]] && grep -qxF "$name.sha256" "$work/names" && printf '%s\n' "$name"
+    done < "$work/names"
+    return 0
+}
+
+remote_sha256() { rclone cat "$REMOTE/$1" </dev/null | sha256; }
+
+drive_upload() {
+    local file="${1:-$(newest)}" name sum back kept old
+    [[ -f "$file" ]] || fail 'there is no copy to upload'
+    name="$(basename "$file")"
+    [[ "$name" =~ ^$NAME_PATTERN$ ]] || fail "$name is not the name of a copy"
+    name="$name.age"
+    valid_keep
+    drive_settings
+    command -v age >/dev/null || fail 'age is not installed'
+    [[ -f "$RECIPIENTS" ]] || fail 'drive.conf: recipients must name the file with the age public keys'
+    [[ -n "$work" ]] || start_work
+    age --encrypt --recipients-file "$RECIPIENTS" --output "$work/$name" "$file" || fail 'the encryption failed; nothing was uploaded'
+    sum=$(sha256 < "$work/$name")
+    rclone copyto "$work/$name" "$REMOTE/$name" </dev/null || fail 'the upload failed; the local copy stays'
+    back=$(remote_sha256 "$name") || fail 'the uploaded copy cannot be read; the local copy stays'
+    [[ "$back" == "$sum" ]] || fail 'the uploaded copy does not match; the local copy stays'
+    printf '%s  %s\n' "$sum" "$name" > "$work/$name.sha256"
+    rclone copyto "$work/$name.sha256" "$REMOTE/$name.sha256" </dev/null || fail 'the upload of the checksum failed; the local copy stays'
+    drive_names || fail 'the uploads cannot be listed; no old upload was deleted'
+    drive_complete > "$work/complete"
+    grep -qxF "$name" "$work/complete" || fail "$name is not in the list of uploads; no old upload was deleted"
+    # Everything older than the oldest copy to keep goes, also the leftovers of a failed upload.
+    # The checksum goes first: without it, a copy does not count.
+    if (( $(wc -l < "$work/complete") > KEEP )); then
+        kept=$(tail -n "$KEEP" "$work/complete" | head -n 1)
+        awk -v kept="$kept" '$0 < kept' "$work/names" | LC_ALL=C sort -r > "$work/old"
+        while IFS= read -r old; do
+            rclone deletefile --drive-use-trash=false "$REMOTE/$old" </dev/null || fail "the old upload $old was not deleted"
+        done < "$work/old"
+    fi
+    printf 'uploaded %s, %s bytes, encrypted\n' "$name" "$(wc -c < "$work/$name" | tr -d ' ')"
+}
+
+drive_status() {
+    local name oldest
+    drive_settings
+    start_work
+    drive_names || { cleanup; fail 'the uploads cannot be listed'; }
+    drive_complete > "$work/complete"
+    name=$(tail -n 1 "$work/complete")
+    [[ -z "$name" ]] || printf '%s uploads, newest %s\n' "$(wc -l < "$work/complete" | tr -d ' ')" "$name"
+    cleanup
+    [[ -n "$name" ]] || fail "there is no complete copy in $REMOTE"
+    oldest=$(date -u -v "-${MAX_AGE_HOURS}H" +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d "$MAX_AGE_HOURS hours ago" +%Y%m%dT%H%M%SZ)
+    [[ ! "$name" < "bb-server-$oldest" ]] || fail "the newest upload is older than $MAX_AGE_HOURS hours"
+}
+
+drive_restore() {
+    local out="" name file sum
+    if [[ "${1:-}" == -o ]]; then
+        out="${2:-}"
+        [[ -n "$out" && ! -e "$out" && -d "$(dirname "$out")" ]] || fail '-o needs the name of a new file in a folder that exists'
+        shift 2
+    fi
+    (( $# <= 1 )) || fail 'usage: bb-backup drive restore [-o FILE] [NAME]'
+    name="${1:-}"
+    [[ -z "$name" || "$name" =~ ^$NAME_PATTERN\.age$ ]] || fail "$name is not the name of an upload"
+    [[ ! -t 0 ]] || fail 'give the age identity on stdin, from a command that prints it'
+    need_tools
+    drive_settings
+    command -v age >/dev/null || fail 'age is not installed'
+    start_work
+    drive_names || fail 'the uploads cannot be listed'
+    drive_complete > "$work/complete"
+    [[ -n "$name" ]] || name=$(tail -n 1 "$work/complete")
+    [[ -n "$name" ]] && grep -qxF "$name" "$work/complete" || fail "there is no complete copy ${name:-in $REMOTE}"
+    rclone copyto "$REMOTE/$name" "$work/$name" </dev/null || fail 'the download failed'
+    rclone copyto "$REMOTE/$name.sha256" "$work/$name.sha256" </dev/null || fail 'the download failed'
+    sum=$(sha256 < "$work/$name")
+    [[ "$(cut -d ' ' -f 1 "$work/$name.sha256")" == "$sum" ]] || fail "$name does not match its checksum"
+    file="$work/${name%.age}"
+    # The identity goes from stdin to age. It is never in a file or in the arguments.
+    age --decrypt --identity - --output "$file" "$work/$name" || fail "$name does not decrypt with this identity"
+    check_copy "$file" || fail "$name is empty or does not restore"
+    [[ -z "$out" ]] || { mv "$file" "$out"; printf 'decrypted to %s. It holds the credentials of the server.\n' "$out"; }
+}
+
+cmd_watch() {
+    [[ "$(uname -s)" == Darwin ]] || fail 'watch works on macOS only; run bb-backup drive status from a systemd timer or cron'
+    valid_keep
+    valid_dir
+    drive_settings
+    load_job "$WATCH_LABEL" "$WATCH_PLIST" 10 7 '' drive notify
+    printf 'installed. It checks the uploads each day at 10:07.\n'
+}
+
+# The daily watch. A laptop that just woke up can be offline for a moment, so it tries three times.
+cmd_notify() {
+    local try out
+    for try in 1 2 3; do
+        if out=$( ( drive_status ) 2>&1 ); then printf '%s\n' "$out"; return 0; fi
+        [[ "$try" == 3 ]] || sleep "${BB_BACKUP_RETRY_SECONDS:-120}"
+    done
+    printf '%s\n' "$out"
+    out=$(printf '%s' "$out" | tail -n 1 | tr -cd 'A-Za-z0-9 .,:;/_()-' | cut -c 1-200)
+    osascript -e "display notification \"$out\" with title \"bb backup needs attention\"" || true
+    return 1
+}
+
+cmd_drive() {
+    local command="${1:-}"
+    [[ $# == 0 ]] || shift
+    case "$command" in
+        upload) drive_upload "$@" ;;
+        status) drive_status ;;
+        restore) drive_restore "$@" ;;
+        watch) cmd_watch ;;
+        notify) cmd_notify ;;
+        *) usage >&2; exit 2 ;;
+    esac
 }
 
 case "${1:-}" in
+    drive) shift; cmd_drive "$@" ;;
     run) cmd_run ;;
     check) shift; cmd_check "$@" ;;
     status) cmd_status ;;

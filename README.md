@@ -531,10 +531,30 @@ bb-backup check                                 # restores the newest copy to a 
 
 Each run restores the new copy before it deletes an old one, and it keeps 14 copies in `~/.local/share/bb-backup`. A copy is not encrypted and holds the credentials of the server. It does not hold thread files or worktrees. The server needs the `serverMove` experiment. When the server requires sign-in, first run `bb access login --code CODE` on the machine that keeps the copies. To restore for real, stop the old server, run `bb server import FILE`, and start the new one. Two running copies of a server would both run its automations.
 
+`~/.config/bb-backup/drive.conf` turns on a second copy, on Google Drive or another rclone remote. Then each run also encrypts the new copy with `age`, uploads it, reads it back, and compares the checksums. The remote keeps the same number of copies.
+
+```
+remote=drive:bb-backup
+recipients=~/.config/bb-backup/recipients.txt
+rclone_config=~/.config/bb-backup/rclone.conf
+rclone_password_command=COMMAND THAT PRINTS THE PASSWORD OF THE RCLONE CONFIGURATION
+```
+
+Only `remote` and `recipients` are required. Give the remote the Drive scope `drive.file`, so that its token reaches only files that rclone made. Keep the age identity in a password manager, not on the machine that uploads. That machine can delete the uploads but cannot read them. Google ends the sign-in of an external app in "Testing" after seven days, so use an app in Personal mode or a published one.
+
+```bash
+bb-backup drive status                          # fails when the newest upload is older than 30 hours
+bb-backup drive watch                           # on another Mac: check each day and notify about a problem
+COMMAND THAT PRINTS THE IDENTITY | bb-backup drive restore   # download, decrypt, and check the newest upload
+```
+
+`drive restore -o FILE` keeps the decrypted copy for `bb server import`.
+
 Verification:
 
 ```bash
 timeout 300 python3 test/bb-server-url.py
+timeout 300 python3 test/test-bb-backup.py
 ```
 
 ### Kubernetes bot for agents (tbot)
