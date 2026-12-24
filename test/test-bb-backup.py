@@ -242,6 +242,7 @@ class Drive(BbBackup):
         self.assertEqual(len(deleted), 5)
         for line in deleted:
             self.assertIn('--drive-use-trash=false', line)
+        time.sleep(1.1)  # The name of a copy has the second in it, and the same copy is not uploaded twice.
         (self.home / 'rclone-fails').write_text('deletefile*')
         self.assertIn('was not deleted', self.run_script('run', BB_BACKUP_KEEP='1').stderr)
 
@@ -363,9 +364,23 @@ class Drive(BbBackup):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('future', result.stderr)
 
-    def test_a_repeated_upload_that_stops_does_not_count(self):
+    def test_a_repeated_upload_leaves_a_good_one_alone(self):
         self.run_script('run')
-        for pattern in ('cat*', 'copyto*sha256'):
+        (self.home / 'rclone-fails').write_text('copyto*')
+        result = self.run_script('drive', 'upload')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('already uploaded', result.stdout)
+        self.assertEqual(self.restore_all(), 0)
+
+    def restore_all(self):
+        (self.home / 'rclone-fails').unlink(missing_ok=True)
+        return self.restore().returncode
+
+    def test_a_damaged_upload_is_replaced_and_does_not_count_until_then(self):
+        self.run_script('run')
+        for pattern in ('copyto*age', 'copyto*sha256'):
+            file = next(self.folder.glob('*.age'))
+            file.write_bytes(b'damaged')
             (self.home / 'rclone-fails').write_text(pattern)
             self.assertNotEqual(self.run_script('drive', 'upload').returncode, 0)
             (self.home / 'rclone-fails').unlink()
@@ -376,16 +391,36 @@ class Drive(BbBackup):
     def test_only_one_upload_runs_at_a_time(self):
         self.run_script('run')
         lock = self.dir / '.upload.lock'
-        lock.mkdir()
-        result = self.run_script('drive', 'upload')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('another upload', result.stderr)
-        self.assertTrue(lock.exists())
-        # A lock that a power loss left goes after a day.
-        old = time.time() - 25 * 3600
-        os.utime(lock, (old, old))
-        self.assertEqual(self.run_script('drive', 'upload').returncode, 0)
-        self.assertFalse(lock.exists())
+        # The script knows a live run by its process.
+        live = subprocess.Popen(['/bin/bash', '-c', 'sleep 30; :', 'bb-backup'])
+        other = subprocess.Popen(['/bin/sleep', '30'])
+        for process in (live, other):
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+        for pid, blocked in ((live.pid, True), (other.pid, False), (999999, False)):
+            lock.symlink_to(str(pid))
+            leftover = self.dir / f'.work.{pid}.abc'
+            leftover.mkdir()
+            (leftover / 'secret').write_text('x')
+            result = self.run_script('drive', 'upload')
+            self.assertEqual(result.returncode != 0, blocked, result.stderr)
+            self.assertEqual(lock.is_symlink(), blocked)
+            self.assertEqual(leftover.exists(), blocked)
+            if blocked:
+                self.assertIn('another upload', result.stderr)
+                lock.unlink()
+                shutil.rmtree(leftover)
+
+    def test_copies_from_the_future_do_not_push_out_the_new_one(self):
+        self.remote_at(24 * 200)
+        self.remote_at(24 * 201)
+        self.dir.mkdir(parents=True)
+        (self.dir / 'bb-server-20990101T000000Z.tar.gz').write_text('x')
+        result = self.run_script('run', BB_BACKUP_KEEP='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.copies()), 2)
+        self.assertEqual(len(self.remote_names()), 6)
+        self.assertEqual(self.restore(f'{self.copies()[0]}.age').returncode, 0)
 
     def test_an_empty_copy_is_not_uploaded(self):
         self.remote_old(1, 2)
@@ -413,16 +448,6 @@ class Drive(BbBackup):
         self.stub('rclone', f'#!/bin/sh\n[ "$1" != lsf ] || {{ printf "{listing}\\n"; exit 0; }}\nexec {RCLONE} "$@"\n')
         self.assertNotEqual(self.run_script('run', BB_BACKUP_KEEP='1').returncode, 0)
         self.assertTrue(set(before) <= set(self.remote_names()))
-
-    def test_leftovers_of_a_killed_run_go_after_a_day(self):
-        self.dir.mkdir(parents=True)
-        for name, hours in (('.work.old', 25), ('.work.new', 1)):
-            (self.dir / name).mkdir()
-            (self.dir / name / 'secret').write_text('x')
-            when = time.time() - hours * 3600
-            os.utime(self.dir / name, (when, when))
-        self.run_script('drive', 'status')
-        self.assertEqual([p.name for p in self.dir.iterdir()], ['.work.new'])
 
     def test_watch_tries_again_when_the_laptop_is_offline(self):
         self.run_script('run')

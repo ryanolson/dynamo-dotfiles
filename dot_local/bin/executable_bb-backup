@@ -51,7 +51,7 @@ work=""
 locked=""
 cleanup() {
     [[ -z "$work" ]] || rm -rf "$work"
-    [[ -z "$locked" ]] || rmdir "$DIR/.upload.lock"
+    [[ -z "$locked" ]] || rm -f "$DIR/.upload.lock"
 }
 trap cleanup EXIT
 
@@ -63,6 +63,8 @@ copies() {
     for file in "$DIR"/bb-server-*.tar.gz; do [[ -f "$file" ]] && printf '%s\n' "$file"; done
     return 0
 }
+
+not_after() { awk -v last="$1" '$0 <= last'; }
 
 newest() { copies | tail -n 1; }
 
@@ -88,13 +90,22 @@ need_tools() {
     command -v sqlite3 >/dev/null || fail 'sqlite3 is not installed'
 }
 
+# Another process can have the number now, so the name counts too.
+is_live() { [[ "$(ps -p "$1" -o command= 2>/dev/null)" == *bb-backup* ]]; }
+
 start_work() {
+    local old pid
     mkdir -p "$DIR"
     chmod 700 "$DIR"
     # A run that was killed leaves credentials, and maybe its lock.
-    find "$DIR/" -maxdepth 1 -type d \( -name '.work.*' -o -name .upload.lock \) -mmin +1440 -exec rm -rf {} +
+    for old in "$DIR"/.work.*; do
+        pid="${old##*/.work.}"
+        [[ ! -d "$old" ]] || is_live "${pid%%.*}" || rm -rf "$old"
+    done
+    pid=$(readlink "$DIR/.upload.lock" || true)
+    [[ -z "$pid" ]] || is_live "$pid" || rm -f "$DIR/.upload.lock"
     # In DIR, not in the system folder for temporary files: the copy holds credentials.
-    work=$(mktemp -d "$DIR/.work.XXXXXX")
+    work=$(mktemp -d "$DIR/.work.$$.XXXXXX")
 }
 
 cmd_run() {
@@ -111,9 +122,10 @@ cmd_run() {
     [[ "$rc" == 0 || ( "$rc" == 2 && -z "$(newest)" ) ]] ||
         fail 'the new copy is empty or does not restore; the older copies stay'
     mv "$file" "$DIR/$name"
-    count=$(copies | wc -l)
+    # A copy with a later name comes from a clock that was ahead. It must not push out this one.
+    count=$(copies | not_after "$DIR/$name" | wc -l)
     if (( count > KEEP )); then
-        copies | head -n "$((count - KEEP))" | while IFS= read -r file; do rm -f "$file"; done
+        copies | not_after "$DIR/$name" | head -n "$((count - KEEP))" | while IFS= read -r file; do rm -f "$file"; done
     fi
     # The local copy is complete before the upload starts, so a failed upload loses nothing here.
     if [[ -e "$CONF" && "$rc" == 2 ]]; then
@@ -269,12 +281,17 @@ drive_upload() {
     command -v age >/dev/null || fail 'age is not installed'
     [[ -f "$RECIPIENTS" ]] || fail 'drive.conf: recipients must name the file with the age public keys'
     [[ -n "$work" ]] || start_work
-    mkdir "$DIR/.upload.lock" 2>/dev/null || fail "another upload is running. If not, delete $DIR/.upload.lock"
+    ln -s "$$" "$DIR/.upload.lock" 2>/dev/null || fail 'another upload is running'
     locked=1
+    drive_names || fail 'the uploads cannot be listed; nothing was uploaded'
+    if grep -qxF "$name.sha256" "$work/names" && grep -qxF "$name" "$work/names"; then
+        back=$(remote_sha256 "$name") || fail 'the earlier upload of this copy cannot be read; nothing was uploaded'
+        sum=$(rclone cat "$REMOTE/$name.sha256" </dev/null | cut -d ' ' -f 1) || fail 'the earlier upload of this copy cannot be read; nothing was uploaded'
+        [[ "$back" != "$sum" ]] || { printf '%s is already uploaded\n' "$name"; return 0; }
+    fi
     age --encrypt --recipients-file "$RECIPIENTS" --output "$work/$name" "$file" || fail 'the encryption failed; nothing was uploaded'
     sum=$(sha256 < "$work/$name")
     # age gives other bytes each time, so an old checksum would make a half-replaced upload look complete.
-    drive_names || fail 'the uploads cannot be listed; nothing was uploaded'
     if grep -qxF "$name.sha256" "$work/names"; then
         rclone deletefile --drive-use-trash=false "$REMOTE/$name.sha256" </dev/null || fail 'the old checksum was not deleted; nothing was uploaded'
     fi
@@ -288,8 +305,9 @@ drive_upload() {
     grep -qxF "$name" "$work/complete" || fail "$name is not in the list of uploads; no old upload was deleted"
     # Everything older than the oldest copy to keep goes, also the leftovers of a failed upload.
     # The checksum goes first: without it, a copy does not count.
-    if [[ "${2:-}" == prune ]] && (( $(wc -l < "$work/complete") > KEEP )); then
-        kept=$(tail -n "$KEEP" "$work/complete" | head -n 1)
+    not_after "$name" < "$work/complete" > "$work/counted"
+    if [[ "${2:-}" == prune ]] && (( $(wc -l < "$work/counted") > KEEP )); then
+        kept=$(tail -n "$KEEP" "$work/counted" | head -n 1)
         awk -v kept="$kept" '$0 < kept' "$work/names" | LC_ALL=C sort -r > "$work/old"
         while IFS= read -r old; do
             rclone deletefile --drive-use-trash=false "$REMOTE/$old" </dev/null || fail "the old upload $old was not deleted"
@@ -311,7 +329,7 @@ drive_status() {
     oldest=$(date -u -v "-${MAX_AGE_HOURS}H" +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d "$MAX_AGE_HOURS hours ago" +%Y%m%dT%H%M%SZ)
     [[ ! "$name" < "bb-server-$oldest" ]] || fail "the newest upload is older than $MAX_AGE_HOURS hours"
     latest=$(date -u -v +1H +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d '1 hour' +%Y%m%dT%H%M%SZ)
-    [[ ! "$name" > "bb-server-$latest" ]] || fail "$name has a time in the future; delete it, because it hides newer uploads"
+    [[ ! "$name" > "bb-server-$latest" ]] || fail "$name has a time in the future and hides newer uploads. Check the clock and the other uploads, then delete it"
 }
 
 drive_restore() {
