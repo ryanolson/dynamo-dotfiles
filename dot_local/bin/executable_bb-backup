@@ -42,13 +42,17 @@ Not in a copy: thread files and worktrees.
   recipients               the file with the age public keys. Keep the identity off this machine.
   rclone_config            optional: the rclone configuration file
   rclone_password_command  optional: the command that prints the password of that file
-Uploads keep BB_BACKUP_KEEP copies too. A deleted upload does not go to the trash of Google Drive,
+A run keeps BB_BACKUP_KEEP uploads too; drive upload deletes none. A deleted upload does not go to the trash of Google Drive,
 because the trash counts against the storage.
 EOF
 }
 
 work=""
-cleanup() { [[ -z "$work" ]] || rm -rf "$work"; }
+locked=""
+cleanup() {
+    [[ -z "$work" ]] || rm -rf "$work"
+    [[ -z "$locked" ]] || rmdir "$DIR/.upload.lock"
+}
 trap cleanup EXIT
 
 valid_url() { [[ "$1" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]]; }
@@ -87,6 +91,8 @@ need_tools() {
 start_work() {
     mkdir -p "$DIR"
     chmod 700 "$DIR"
+    # A run that was killed leaves credentials, and maybe its lock.
+    find "$DIR/" -maxdepth 1 -type d \( -name '.work.*' -o -name .upload.lock \) -mmin +1440 -exec rm -rf {} +
     # In DIR, not in the system folder for temporary files: the copy holds credentials.
     work=$(mktemp -d "$DIR/.work.XXXXXX")
 }
@@ -110,7 +116,11 @@ cmd_run() {
         copies | head -n "$((count - KEEP))" | while IFS= read -r file; do rm -f "$file"; done
     fi
     # The local copy is complete before the upload starts, so a failed upload loses nothing here.
-    [[ ! -e "$CONF" ]] || drive_upload "$DIR/$name"
+    if [[ -e "$CONF" && "$rc" == 2 ]]; then
+        printf 'bb-backup: the empty copy is not uploaded\n' >&2
+    elif [[ -e "$CONF" ]]; then
+        drive_upload "$DIR/$name" prune
+    fi
 }
 
 cmd_check() {
@@ -247,6 +257,7 @@ drive_complete() {
 
 remote_sha256() { rclone cat "$REMOTE/$1" </dev/null | sha256; }
 
+# drive_upload [FILE] [prune]: only the daily run deletes old uploads.
 drive_upload() {
     local file="${1:-$(newest)}" name sum back kept old
     [[ -f "$file" ]] || fail 'there is no copy to upload'
@@ -258,8 +269,15 @@ drive_upload() {
     command -v age >/dev/null || fail 'age is not installed'
     [[ -f "$RECIPIENTS" ]] || fail 'drive.conf: recipients must name the file with the age public keys'
     [[ -n "$work" ]] || start_work
+    mkdir "$DIR/.upload.lock" 2>/dev/null || fail "another upload is running. If not, delete $DIR/.upload.lock"
+    locked=1
     age --encrypt --recipients-file "$RECIPIENTS" --output "$work/$name" "$file" || fail 'the encryption failed; nothing was uploaded'
     sum=$(sha256 < "$work/$name")
+    # age gives other bytes each time, so an old checksum would make a half-replaced upload look complete.
+    drive_names || fail 'the uploads cannot be listed; nothing was uploaded'
+    if grep -qxF "$name.sha256" "$work/names"; then
+        rclone deletefile --drive-use-trash=false "$REMOTE/$name.sha256" </dev/null || fail 'the old checksum was not deleted; nothing was uploaded'
+    fi
     rclone copyto "$work/$name" "$REMOTE/$name" </dev/null || fail 'the upload failed; the local copy stays'
     back=$(remote_sha256 "$name") || fail 'the uploaded copy cannot be read; the local copy stays'
     [[ "$back" == "$sum" ]] || fail 'the uploaded copy does not match; the local copy stays'
@@ -270,7 +288,7 @@ drive_upload() {
     grep -qxF "$name" "$work/complete" || fail "$name is not in the list of uploads; no old upload was deleted"
     # Everything older than the oldest copy to keep goes, also the leftovers of a failed upload.
     # The checksum goes first: without it, a copy does not count.
-    if (( $(wc -l < "$work/complete") > KEEP )); then
+    if [[ "${2:-}" == prune ]] && (( $(wc -l < "$work/complete") > KEEP )); then
         kept=$(tail -n "$KEEP" "$work/complete" | head -n 1)
         awk -v kept="$kept" '$0 < kept' "$work/names" | LC_ALL=C sort -r > "$work/old"
         while IFS= read -r old; do
@@ -281,7 +299,7 @@ drive_upload() {
 }
 
 drive_status() {
-    local name oldest
+    local name oldest latest
     drive_settings
     start_work
     drive_names || { cleanup; fail 'the uploads cannot be listed'; }
@@ -292,6 +310,8 @@ drive_status() {
     [[ -n "$name" ]] || fail "there is no complete copy in $REMOTE"
     oldest=$(date -u -v "-${MAX_AGE_HOURS}H" +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d "$MAX_AGE_HOURS hours ago" +%Y%m%dT%H%M%SZ)
     [[ ! "$name" < "bb-server-$oldest" ]] || fail "the newest upload is older than $MAX_AGE_HOURS hours"
+    latest=$(date -u -v +1H +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -d '1 hour' +%Y%m%dT%H%M%SZ)
+    [[ ! "$name" > "bb-server-$latest" ]] || fail "$name has a time in the future; delete it, because it hides newer uploads"
 }
 
 drive_restore() {
@@ -350,7 +370,7 @@ cmd_drive() {
     local command="${1:-}"
     [[ $# == 0 ]] || shift
     case "$command" in
-        upload) drive_upload "$@" ;;
+        upload) drive_upload "${1:-}" ;;
         status) drive_status ;;
         restore) drive_restore "$@" ;;
         watch) cmd_watch ;;

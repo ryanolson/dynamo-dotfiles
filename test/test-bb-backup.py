@@ -1,6 +1,7 @@
 """bb-backup with a stub bb: an export is a tar file of a data directory, and an import unpacks it."""
 import os
 from pathlib import Path
+import datetime
 import plistlib
 import shutil
 import sqlite3
@@ -237,6 +238,12 @@ class Drive(BbBackup):
                           'bb-server-20200105T000000Z.tar.gz.age'])
         self.assertIn('other.txt', kept)
         self.assertEqual(len(kept), 6)
+        deleted = [line for line in (self.home / 'rclone.log').read_text().splitlines() if line.startswith('deletefile')]
+        self.assertEqual(len(deleted), 5)
+        for line in deleted:
+            self.assertIn('--drive-use-trash=false', line)
+        (self.home / 'rclone-fails').write_text('deletefile*')
+        self.assertIn('was not deleted', self.run_script('run', BB_BACKUP_KEEP='1').stderr)
 
     def test_a_failed_upload_keeps_the_local_copy_and_deletes_nothing(self):
         self.remote_old(1, 2, 3)
@@ -278,8 +285,11 @@ class Drive(BbBackup):
         self.assertIn('RCLONE_ASK_PASSWORD=false\n', env)
 
     def test_status_reports_both_places(self):
-        self.assertIn('no complete copy', self.run_script('drive', 'status').stderr)
+        result = self.run_script('drive', 'status')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no complete copy', result.stderr)
         self.run_script('run')
+        self.remote_old(1)
         result = self.run_script('status')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(result.stdout.splitlines()), 2)
@@ -315,6 +325,9 @@ class Drive(BbBackup):
         name = self.remote_names()[0]
         self.remote_old(1)
         self.assertEqual(self.restore(name).returncode, 0)
+        result = self.restore()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.copies()[0], result.stdout)
         for bad in ('bb-server-20200101T000000Z.tar.gz.age', 'bb-server-20210101T000000Z.tar.gz.age', '../x', 'a', '-x'):
             self.assertNotEqual(self.restore(bad).returncode, 0, bad)
 
@@ -331,6 +344,91 @@ class Drive(BbBackup):
         self.assertIn('display notification', (self.home / 'osascript.log').read_text())
         self.assertEqual(self.run_script('remove').returncode, 0)
         self.assertFalse(plist.exists())
+
+    def remote_at(self, hours):
+        self.folder.mkdir(exist_ok=True)
+        when = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
+        name = f'bb-server-{when:%Y%m%dT%H%M%SZ}.tar.gz.age'
+        for file in (name, f'{name}.sha256'):
+            (self.folder / file).write_text('x')
+
+    def test_status_knows_the_age_of_an_upload(self):
+        self.remote_at(-31)
+        self.assertNotEqual(self.run_script('drive', 'status').returncode, 0)
+        self.remote_at(-29)
+        self.assertEqual(self.run_script('drive', 'status').returncode, 0)
+        # A clock that was ahead must not hide that the uploads stopped.
+        self.remote_at(48)
+        result = self.run_script('drive', 'status')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('future', result.stderr)
+
+    def test_a_repeated_upload_that_stops_does_not_count(self):
+        self.run_script('run')
+        for pattern in ('cat*', 'copyto*sha256'):
+            (self.home / 'rclone-fails').write_text(pattern)
+            self.assertNotEqual(self.run_script('drive', 'upload').returncode, 0)
+            (self.home / 'rclone-fails').unlink()
+            self.assertIn('no complete copy', self.run_script('drive', 'status').stderr)
+            self.assertEqual(self.run_script('drive', 'upload').returncode, 0)
+            self.assertEqual(self.restore().returncode, 0)
+
+    def test_only_one_upload_runs_at_a_time(self):
+        self.run_script('run')
+        lock = self.dir / '.upload.lock'
+        lock.mkdir()
+        result = self.run_script('drive', 'upload')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('another upload', result.stderr)
+        self.assertTrue(lock.exists())
+        # A lock that a power loss left goes after a day.
+        old = time.time() - 25 * 3600
+        os.utime(lock, (old, old))
+        self.assertEqual(self.run_script('drive', 'upload').returncode, 0)
+        self.assertFalse(lock.exists())
+
+    def test_an_empty_copy_is_not_uploaded(self):
+        self.remote_old(1, 2)
+        before = self.remote_names()
+        self.export(threads=0)
+        result = self.run_script('run', BB_BACKUP_KEEP='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('not uploaded', result.stderr)
+        self.assertEqual(self.remote_names(), before)
+
+    def test_a_manual_upload_deletes_no_upload(self):
+        self.run_script('run')
+        self.remote_at(-1)
+        self.remote_at(-2)
+        before = self.remote_names()
+        older = self.dir / 'bb-server-20200101T000000Z.tar.gz'
+        shutil.copy(self.dir / self.copies()[0], older)
+        self.assertEqual(self.run_script('drive', 'upload', str(older), BB_BACKUP_KEEP='1').returncode, 0)
+        self.assertEqual(self.remote_names(), sorted([*before, f'{older.name}.age', f'{older.name}.age.sha256']))
+
+    def test_a_listing_without_the_new_upload_deletes_nothing(self):
+        self.remote_old(1, 2, 3)
+        before = self.remote_names()
+        listing = '\\n'.join(before)
+        self.stub('rclone', f'#!/bin/sh\n[ "$1" != lsf ] || {{ printf "{listing}\\n"; exit 0; }}\nexec {RCLONE} "$@"\n')
+        self.assertNotEqual(self.run_script('run', BB_BACKUP_KEEP='1').returncode, 0)
+        self.assertTrue(set(before) <= set(self.remote_names()))
+
+    def test_leftovers_of_a_killed_run_go_after_a_day(self):
+        self.dir.mkdir(parents=True)
+        for name, hours in (('.work.old', 25), ('.work.new', 1)):
+            (self.dir / name).mkdir()
+            (self.dir / name / 'secret').write_text('x')
+            when = time.time() - hours * 3600
+            os.utime(self.dir / name, (when, when))
+        self.run_script('drive', 'status')
+        self.assertEqual([p.name for p in self.dir.iterdir()], ['.work.new'])
+
+    def test_watch_tries_again_when_the_laptop_is_offline(self):
+        self.run_script('run')
+        self.stub('rclone', f'#!/bin/sh\necho x >> "$HOME/tries"\n[ "$(wc -l < "$HOME/tries")" -ge 3 ] || exit 1\nexec {RCLONE} "$@"\n')
+        self.assertEqual(self.run_script('drive', 'notify', BB_BACKUP_RETRY_SECONDS='0').returncode, 0)
+        self.assertFalse((self.home / 'osascript.log').exists())
 
     def test_watch_needs_drive_settings(self):
         (self.conf / 'drive.conf').unlink()
