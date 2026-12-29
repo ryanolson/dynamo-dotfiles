@@ -1,9 +1,11 @@
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -781,6 +783,13 @@ n=$(cat "$HOME/ssh-count" 2>/dev/null || echo 0)
 echo $((n + 1)) > "$HOME/ssh-count"
 printf '%s\\n' "$@" > "$HOME/ssh-$n.args"
 for a in "$@"; do [ "$a" = -G ] && { printf 'hostname 203.0.113.7\\nuser ubuntu\\n'; exit 0; }; done
+for a in "$@"; do
+    case "$a" in
+        new@*) [ -e "$HOME/account" ] || { echo 'new: Permission denied (publickey).' >&2; exit 255; } ;;
+        *"| sudo bash") [ ! -e "$HOME/account-fails" ] || exit 1; touch "$HOME/account"; exit 0 ;;
+        sudo) [ ! -e "$HOME/sudo-asks" ]; exit ;;
+    esac
+done
 cat > "$HOME/ssh-$n.stdin"
 case "$(cat "$HOME/ssh-$n.stdin")" in
     *node.crt*) [ -e "$HOME/enrolled" ] ;;
@@ -995,6 +1004,110 @@ echo "gh: no clone" >&2; exit 1
         self.assertIn('claude-code: installed 2.1.0', result.stderr)
         self.assertIn('pi: not installed', result.stderr)
         self.assertNotIn('installAction', result.stdout + result.stderr)
+
+    BB_DOOR = ('--bb-door', '198.51.100.9:8461', '--bb-peer', 'bb-host')
+
+    def test_onboard_sends_bb_through_the_door_it_is_given(self):
+        self.onboard_setup()
+        result = self.fleet('onboard', 'ubuntu@box.example', 'box', *self.BB_DOOR, **self.onboard_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scripts = [stdin for _, stdin in self.ssh_calls()]
+        probe = [x for x in scripts if 'http_code' in x]
+        self.assertEqual(len(probe), 1)
+        self.assertIn('fleet tunnel add bb --mode client --listen 127.0.0.1:38900 --to 198.51.100.9:8461 --peer bb-host', probe[0])
+        self.assertIn(' http://127.0.0.1:38900/ ', probe[0])
+        enroll = [x for x in scripts if 'X-BB-Enrollment' in x]
+        self.assertEqual(len(enroll), 1)
+        self.assertNotIn('https://bb.example/install.sh', enroll[0])
+
+        # Run what the machine gets, with a stub of curl that answers as bb does.
+        def run(first_line):
+            box = Path(tempfile.mkdtemp(dir=self.home))
+            (box / 'reply').write_text(first_line + '\nprintf "%s" "$BB_ENROLLMENT" > "$HOME/ran"\n' + '# filler\n' * 20000)
+            (box / '.local/bin').mkdir(parents=True)
+            curl = box / '.local/bin/curl'
+            curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/curl.args"\ncat "$HOME/reply"\n')
+            curl.chmod(0o700)
+            done = subprocess.run(['bash', '-s'], input=enroll[0], text=True, capture_output=True, timeout=20,
+                                  env={'HOME': str(box), 'PATH': '/usr/bin:/bin'})
+            return done, box
+        done, box = run("""export BB_ENROLLMENT='{"hostId":"h","serverUrl":"https://bb.example/","credential":"c"}'""")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads((box / 'ran').read_text()),
+                         {'hostId': 'h', 'serverUrl': 'http://127.0.0.1:38900', 'credential': 'c'})
+        self.assertIn('http://127.0.0.1:38900/install.sh', (box / 'curl.args').read_text().splitlines())
+        # A reply of another form would connect the machine to an address that it does not reach.
+        done, box = run("""export BB_ENROLLMENT='{"server":"https://bb.example"}'""")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((box / 'ran').exists())
+
+    def test_a_stopped_onboard_leaves_no_pending_bb_host(self):
+        """The Fleet app stops the whole process group when the user cancels."""
+        self.onboard_setup()
+        ssh = self.home / 'bin/ssh'
+        ssh.write_text(self.FAKE_SSH.replace('[ ! -e "$HOME/bb-enroll-fails" ]', 'touch "$HOME/enrolling"; sleep 30'))
+        proc = subprocess.Popen(['bash', str(SCRIPT), 'onboard', 'ubuntu@box.example', 'box', *self.BB_DOOR],
+                                env=dict(self.env, **self.onboard_env), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            deadline = time.time() + 40
+            while not (self.home / 'enrolling').exists() and time.time() < deadline:
+                time.sleep(0.1)
+            self.assertTrue((self.home / 'enrolling').exists())
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        self.assertIn('machine remove host_test1 --yes', self.bb_calls())
+
+    def onboard_new(self, *extra, **env):
+        return self.fleet('onboard', 'ubuntu@box.example', 'box', '--account', 'new', '--no-bb', *extra,
+                          **self.onboard_env, **env)
+
+    def account_scripts(self):
+        lines = [args[-1] for args, _ in self.ssh_calls() if args[-1].endswith('| sudo bash')]
+        return [base64.b64decode(line.split()[1]).decode() for line in lines]
+
+    def test_onboard_creates_the_account_and_uses_it_from_then_on(self):
+        self.enroll()
+        self.onboard_setup()
+        result = self.onboard_new('--sudo')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.ssh_calls()
+        created = [i for i, (args, _) in enumerate(calls) if args[-1].endswith('| sudo bash')]
+        self.assertEqual(len(created), 1)
+        self.assertIn('ubuntu@box.example', calls[created[0]][0])
+        self.assertFalse([args for args, _ in calls[created[0] + 1:] if 'ubuntu@box.example' in args])
+        self.assertTrue([args for args, stdin in calls if '--token' in stdin and 'new@box.example' in args])
+        script = self.account_scripts()[0]
+        self.assertRegex(script.splitlines()[0], r"^account='new' ca='[a-z0-9-]+ \S+' principal='ryan' sudo=1$")
+        # A second run finds that the account works, and does not use the admin's sudo.
+        (self.home / 'enrolled').write_text('')
+        self.assertEqual(self.onboard_new('--sudo').returncode, 0)
+        self.assertEqual(len(self.account_scripts()), 1)
+
+    def test_onboard_stops_when_the_account_cannot_be_made(self):
+        self.enroll()
+        self.onboard_setup()
+        (self.home / 'sudo-asks').write_text('')
+        result = self.onboard_new()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('in a terminal', result.stderr)
+        (self.home / 'sudo-asks').unlink()
+        (self.home / 'account-fails').write_text('')
+        result = self.onboard_new()
+        self.assertIn('could not create the account new', result.stderr)
+        self.assertFalse([1 for _, stdin in self.ssh_calls() if '--token' in stdin])
+
+    def test_onboard_refuses_bad_account_and_door_options(self):
+        self.onboard_setup()
+        for extra in (['--account', 'root'], ['--account', "x'y"], ['--account', 'a.b'], ['--sudo'],
+                      ['--bb-door', '198.51.100.9:8461'], ['--bb-peer', 'x'], ['--bb-door', 'x', '--bb-peer', 'y']):
+            with self.subTest(extra):
+                self.assertNotEqual(self.fleet('onboard', 'box.example', 'box', *extra, **self.onboard_env).returncode, 0)
+        self.assertEqual(self.ssh_calls(), [])
 
     def assert_no_bb_enrollment(self, result, message):
         self.assertNotEqual(result.returncode, 0)
@@ -1700,6 +1813,19 @@ exit 0
         self.assertIn('changed', result.stderr)
         self.assertFalse((self.home / 'received').exists())
 
+    def test_host_key_reports_the_key_and_sends_nothing(self):
+        result = self.fleet('host-key', 'box.example')
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, self.fingerprint()), result.stderr)
+        self.assertFalse(self.known.exists())
+        self.assertFalse((self.home / 'received').exists())
+        self.assertEqual(self.onboard('--host-key', result.stdout.strip()).returncode, 0)
+        self.assertEqual(self.fleet('host-key', 'box.example').stdout.strip(), 'known')
+        self.stop()
+        self.sshd('host2')
+        result = self.fleet('host-key', 'box.example')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('changed', result.stderr)
+
     def test_a_yes_at_the_terminal_accepts_the_key(self):
         import pty
         for answer, code in ((b'no\n', 1), (b'yes\n', 0)):
@@ -1714,6 +1840,79 @@ exit 0
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(self.fingerprint(), result.stderr)
                 self.assertEqual((self.home / 'received').exists(), code == 0)
+
+
+ACCOUNT_IMAGE = os.environ.get('FLEET_ACCOUNT_IMAGE')
+
+
+@unittest.skipUnless(ACCOUNT_IMAGE and shutil.which('docker') and sys.platform == 'linux',
+                     'set FLEET_ACCOUNT_IMAGE to an image with sshd and sudo; needs docker on Linux')
+class OnboardAccount(FleetBase):
+    """The account script of fleet onboard, as root in a container, and logins with SSH certificates."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = f'fleet-account-test-{os.getpid()}-{free_port()}'
+        subprocess.run(['docker', 'run', '-d', '--rm', '--name', self.box, ACCOUNT_IMAGE, 'sleep', '300'], check=True,
+                       capture_output=True, timeout=60)
+        self.addCleanup(subprocess.run, ['docker', 'rm', '-f', self.box], capture_output=True, timeout=60)
+        for key in ('ca', 'user'):
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', str(self.home / key)], check=True)
+        # An admin whose home is not in /home, as on a machine that mounts network homes there.
+        self.root('mkdir -p /localhome && useradd -m -b /localhome admin && groupadd -f docker && chmod 555 /home')
+
+    def root(self, script, check=True):
+        result = subprocess.run(['docker', 'exec', '-i', self.box, 'bash', '-s'], input=script, text=True,
+                                capture_output=True, timeout=60)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def create(self, account='new', sudo=0, admin='admin'):
+        source = SCRIPT.read_text()
+        body = source.split("ACCOUNT_SCRIPT <<'EOF' || true\n", 1)[1].split('\nEOF\n', 1)[0]
+        ca = ' '.join((self.home / 'ca.pub').read_text().split()[:2])
+        return self.root(f"export SUDO_USER={admin}\naccount='{account}' ca='{ca}' principal='me' sudo={sudo}\n{body}\n", check=False)
+
+    def login(self, principal):
+        subprocess.run(['ssh-keygen', '-q', '-s', str(self.home / 'ca'), '-I', 't', '-n', principal, '-V', '+5m',
+                        str(self.home / 'user.pub')], check=True, capture_output=True)
+        address = subprocess.run(['docker', 'inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', self.box],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+        self.root('mkdir -p /run/sshd; ssh-keygen -A >/dev/null; pgrep -x sshd >/dev/null || /usr/sbin/sshd -o UsePAM=yes')
+        return subprocess.run(['ssh', '-F', '/dev/null', '-i', str(self.home / 'user'), '-o', 'IdentityAgent=none', '-o', 'BatchMode=yes',
+                               '-o', f'CertificateFile={self.home}/user-cert.pub', '-o', 'StrictHostKeyChecking=no',
+                               '-o', 'UserKnownHostsFile=/dev/null', f'new@{address}', 'id -un; pwd; id -nG; sudo -n id -un'],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_the_account_accepts_fleet_logins_only(self):
+        result = self.create()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.login('me').stdout.split('\n')
+        self.assertEqual(lines[:4], ['new', '/localhome/new', 'new', ''], 'no docker group and no sudo')
+        self.assertIn('Permission denied', self.login('someone-else').stderr)
+        self.assertEqual(self.root('getent shadow new | cut -d: -f2; stat -c %a ~new ~new/.ssh ~new/.ssh/authorized_keys').stdout.split(),
+                         ['*', '700', '700', '600'])
+        # A second run with sudo adds only that.
+        before = self.root('cat ~new/.ssh/authorized_keys').stdout
+        self.assertEqual(self.create(sudo=1).returncode, 0)
+        self.assertEqual(self.root('cat ~new/.ssh/authorized_keys').stdout, before)
+        self.assertEqual(self.login('me').stdout.split('\n')[2:4], ['new docker', 'root'])
+
+    def test_an_account_of_someone_else_is_left_alone(self):
+        self.root('useradd -m -b /localhome new; install -d -o new /localhome/new/.ssh; echo "ssh-ed25519 AAAA x" > /localhome/new/.ssh/authorized_keys')
+        result = self.create(sudo=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exists and has no fleet login', result.stderr)
+        self.assertEqual(self.root('cat ~new/.ssh/authorized_keys; ls /etc/sudoers.d').stdout.count('fleet'), 0)
+
+    def test_a_failed_creation_leaves_no_account(self):
+        # Without this, the next run would take its own half-made account for someone else's.
+        self.root('ln -s /nonexistent/x /etc/skel/.ssh')
+        result = self.create()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(self.root('getent passwd new', check=False).returncode, 0)
+        self.assertNotEqual(self.root('test -e /localhome/new', check=False).returncode, 0)
 
 
 class FleetStateDir(FleetBase):
