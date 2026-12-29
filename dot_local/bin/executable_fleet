@@ -54,8 +54,9 @@ SSH_RENEW_BEFORE=8h
 
 CLEANUP=() BB_WAITING="" BB_PENDING=""
 cleanup() {
-    [[ -z "$BB_WAITING$BB_PENDING" ]] || bb_abandon
+    # Secrets first: bb_abandon waits for the network, and a caller can kill a slow cleanup.
     rm -rf "${CLEANUP[@]+"${CLEANUP[@]}"}"
+    [[ -z "$BB_WAITING$BB_PENDING" ]] || bb_abandon
 }
 trap cleanup EXIT
 fail() { printf 'fleet: %s\n' "$*" >&2; exit 1; }
@@ -819,7 +820,10 @@ onboard_bb() {
     scratch; work="$SCRATCH"
     bb machine list --json > "$work/hosts.json" || fail 'bb machine list failed'
     state=$(fpy bb-host-status "$work/hosts.json" "$node") || fail 'could not read the bb machine list'
-    if [[ -n "$state" ]]; then
+    if [[ "$state" == "never "* ]]; then
+        bb machine remove "${state#never }" --yes >/dev/null || fail "could not remove the bb host $node, which never connected"
+        bb machine list --json > "$work/hosts.json" || fail 'bb machine list failed'
+    elif [[ -n "$state" ]]; then
         printf '%s is already a bb machine (%s)\n' "$node" "$state" >&2
         return 0
     fi
@@ -847,6 +851,7 @@ onboard_bb() {
     fi
     reason=$(onboard_bb_path "$url") ||
         fail "$reason. The pending bb host $id is removed. Join $host to the network that has that address, or pass --no-bb."
+    onboard_bb_leftover "$url" "$work/hosts.json"
     # Name it first: a rerun that finds the name does not make a second host.
     bb machine rename "$id" "$node" >/dev/null 2>&1 || true
     { printf '%s\n' 'export PATH="$HOME/.local/bin:$HOME/.pixi/bin:$PATH"'; cat "$work/enroll"; } |
@@ -867,6 +872,37 @@ onboard_bb() {
         fail "$host is a bb machine, but bb did not name it $node, so fleet kill would not find it. Run: bb machine rename $id $node"
     printf '%s is a bb machine (%s)\n' "$node" "$id" >&2
     bb machine provider-cli status "$node" --json 2>/dev/null | fpy bb-provider-summary >&2 || true
+}
+
+# bb does not enroll over the installation of another bb host. A run that stopped after the enrollment leaves
+# one, and its host is no longer in bb's list (HOSTS). Uses host, node, and ssh_cmd of cmd_onboard.
+onboard_bb_leftover() {
+    local url="$1" hosts="$2" folder old other
+    folder=$(printf '%s' "${url#*://}" | tr -c 'A-Za-z0-9.-' '-')
+    # auth.json also holds the host key, so only the ID leaves the machine.
+    old=$(printf '%s\n' 'sed -n '"'"'s/.*"hostId": *"\(host_[A-Za-z0-9]*\)".*/\1/p'"'"' "$HOME/.bb-machines/'"$folder"'/auth.json" 2>/dev/null; true' |
+        "${ssh_cmd[@]}" -- "$host" bash -s) || fail "could not check $host for an earlier bb installation"
+    [[ -n "$old" ]] || return 0
+    [[ "$old" =~ ^host_[A-Za-z0-9]+$ ]] || fail "$host has an earlier bb installation that fleet cannot read"
+    other=$(fpy bb-host-name "$hosts" "$old") || fail 'could not read the bb machine list'
+    [[ -z "$other" ]] || fail "$host is already the bb machine $other. Rename it to $node in bb, or remove it there and on $host."
+    printf 'removing the unfinished bb installation %s from %s\n' "$old" "$host" >&2
+    # bb 0.52 does not recognize the daemon that it starts before its service, and then refuses to uninstall.
+    "${ssh_cmd[@]}" -- "$host" bash -s <<EOF || fail "could not remove the unfinished bb installation $old from $host"
+set -euo pipefail
+export PATH="\$HOME/.local/bin:\$HOME/.pixi/bin:\$PATH"
+folder="\$HOME/.bb-machines/$folder"
+script=\$(curl -fsS -m 60 '$url/install.sh')
+pid=\$(sed -n '1s/^\([0-9][0-9]*\)\$/\1/p' "\$folder/install-daemon.pid" 2>/dev/null || true)
+ours() { case "\$(ps -p "\$pid" -o command= 2>/dev/null)" in *"\$folder/npm/bin/bb-app host-daemon "*) return 0 ;; esac; return 1; }
+if [[ -n "\$pid" ]] && ours; then
+    kill "\$pid"
+    for i in {1..40}; do ours || break; sleep 0.25; done
+    ! ours || { echo 'the unfinished bb daemon does not stop' >&2; exit 1; }
+    rm -f "\$folder/install-daemon.pid"
+fi
+printf '%s\n' "\$script" | sh -s -- --uninstall --host-id $old >&2
+EOF
 }
 
 # Change bb's enrollment command (standard input), which uses the address URL, to use the tunnel on the new
@@ -971,16 +1007,19 @@ set -eu
 umask 022
 die() { printf 'account: %s\n' "$*" >&2; exit 1; }
 home_of() { getent passwd "$1" | cut -d: -f6; }
+login="cert-authority,principals=\"$principal\" $ca"
 [ "$(uname -s)" = Linux ] || die 'only Linux is supported'
 if getent passwd "$account" >/dev/null; then
-    # It can belong to someone else. A fleet login line shows that it is ours.
-    grep -qx '# BEGIN fleet' "$(home_of "$account")/.ssh/authorized_keys" 2>/dev/null ||
+    # It can belong to someone else. The login line of this fleet shows that it is ours.
+    grep -qxF "$login" "$(home_of "$account")/.ssh/authorized_keys" 2>/dev/null ||
         die "the account $account exists and has no fleet login. If it is yours, log in to it directly instead of --account"
 else
     # The homes of local accounts are not always in /home: that can be an automount of network homes.
     base=/home
     admin=${SUDO_USER:-root}
     case $(home_of "$admin") in /*/"$admin") base=$(home_of "$admin"); base=${base%/*} ;; esac
+    # useradd would take it over with only a warning, and the trap below would delete it.
+    [ ! -e "$base/$account" ] && [ ! -L "$base/$account" ] || die "$base/$account exists without an account. Move it away first"
     created=1
     trap '[ -z "$created" ] || userdel -r "$account" >/dev/null 2>&1 || true' EXIT
     useradd --create-home --base-dir "$base" --shell /bin/bash --user-group "$account"
@@ -989,7 +1028,7 @@ else
     home=$(home_of "$account")
     chmod 700 "$home"
     mkdir -m 700 "$home/.ssh"
-    printf '# BEGIN fleet\ncert-authority,principals="%s" %s\n# END fleet\n' "$principal" "$ca" > "$home/.ssh/authorized_keys"
+    printf '# BEGIN fleet\n%s\n# END fleet\n' "$login" > "$home/.ssh/authorized_keys"
     chmod 600 "$home/.ssh/authorized_keys"
     chown -R "$account:$account" "$home/.ssh"
     created=
@@ -1037,6 +1076,8 @@ onboard_account() {
         fail "could not create the account $account on ${admin#*@}"
     [[ "$works" == 1 ]] || "${ssh_cmd[@]}" -- "$host" true </dev/null ||
         fail "the account $account exists on ${admin#*@}, but ssh does not let it in. Check that your fleet certificate is valid (fleet status), and AllowUsers and AllowGroups in the sshd settings there."
+    [[ "$account_sudo" == 0 ]] || "${ssh_cmd[@]}" -- "$host" sudo -n true </dev/null >/dev/null ||
+        fail "the account $account works on ${admin#*@}, but its sudo asks for a password. Another file in /etc/sudoers.d there overrides fleet-$account."
 }
 
 # Laptop: put HOST in the fleet. Each step converges, so a failed run is repaired by running the same
@@ -2374,11 +2415,17 @@ elif cmd == 'bb-host-ids':
 elif cmd == 'bb-host-names':
     print(', '.join(sorted(h.get('name', '') for h in load(a[0]))))
 elif cmd == 'bb-host-status':
-    # The status of the host named a[1] in the JSON of `bb machine list --json`, or nothing.
+    # The status of the host named a[1] in the JSON of `bb machine list --json`, or nothing. A host that
+    # never connected is what a killed fleet onboard leaves: "never" and its ID.
     for h in load(a[0]):
         if h.get('name') == a[1]:
-            print(h.get('status', 'unknown'))
+            print('never ' + h['id'] if h.get('lastSeenAt', 0) is None else h.get('status', 'unknown'))
             break
+elif cmd == 'bb-host-name':
+    # The name of the host with the ID a[1], or nothing.
+    for h in load(a[0]):
+        if h.get('id') == a[1]:
+            print(h.get('name') or a[1])
 elif cmd == 'bb-provider-summary':
     # One line for each agent CLI from `bb machine provider-cli status --json` on standard input.
     for name, v in json.load(sys.stdin).items():

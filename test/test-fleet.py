@@ -1041,19 +1041,47 @@ echo "gh: no clone" >&2; exit 1
         self.assertNotEqual(done.returncode, 0)
         self.assertFalse((box / 'ran').exists())
 
+    def test_onboard_repairs_a_bb_enrollment_that_was_killed(self):
+        self.onboard_setup()
+        hosts = self.home / 'bb-hosts.json'
+        hosts.write_text(json.dumps([{'id': 'host_old', 'name': 'box', 'status': 'disconnected', 'lastSeenAt': None},
+                                     {'id': 'host_y', 'name': 'other', 'status': 'connected', 'lastSeenAt': 5}]))
+        ssh = self.home / 'bin/ssh'
+        ssh.write_text(self.FAKE_SSH.replace('    *http_code*)', '    *auth.json*) cat "$HOME/old-id" ;;\n    *http_code*)'))
+        (self.home / 'old-id').write_text('host_old2\n')
+        result = self.fleet('onboard', 'ubuntu@box.example', 'box', *self.BB_DOOR, **self.onboard_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bb = self.bb_calls()
+        self.assertLess(bb.index('machine remove host_old --yes'), bb.index('machine create --provider manual'))
+        scripts = [stdin for _, stdin in self.ssh_calls()]
+        self.assertTrue([x for x in scripts if '.bb-machines/127.0.0.1-38900/auth.json' in x])
+        self.assertTrue([x for x in scripts if '--uninstall --host-id host_old2' in x])
+        # The installation of a machine that bb knows under another name stays.
+        (self.home / 'old-id').write_text('host_y\n')
+        result = self.fleet('onboard', 'ubuntu@box.example', 'box', *self.BB_DOOR, **self.onboard_env)
+        self.assert_no_bb_enrollment_after(result, 'already the bb machine other', len(scripts))
+
+    def assert_no_bb_enrollment_after(self, result, message, calls):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertFalse([1 for _, stdin in self.ssh_calls()[calls:] if 'X-BB-Enrollment' in stdin or '--uninstall' in stdin])
+
     def test_a_stopped_onboard_leaves_no_pending_bb_host(self):
         """The Fleet app stops the whole process group when the user cancels."""
         self.onboard_setup()
         ssh = self.home / 'bin/ssh'
         ssh.write_text(self.FAKE_SSH.replace('[ ! -e "$HOME/bb-enroll-fails" ]', 'touch "$HOME/enrolling"; sleep 30'))
+        (self.home / 'tmp').mkdir()
         proc = subprocess.Popen(['bash', str(SCRIPT), 'onboard', 'ubuntu@box.example', 'box', *self.BB_DOOR],
-                                env=dict(self.env, **self.onboard_env), stdin=subprocess.DEVNULL,
+                                env=dict(self.env, TMPDIR=str(self.home / 'tmp'), **self.onboard_env), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             deadline = time.time() + 40
             while not (self.home / 'enrolling').exists() and time.time() < deadline:
                 time.sleep(0.1)
             self.assertTrue((self.home / 'enrolling').exists())
+            bb = self.home / 'bin/bb'
+            bb.write_text(self.FAKE_BB.replace('"machine remove"|', '"machine remove") ls -d "$TMPDIR"/.fleet.* > "$HOME/scratch-left"; exit 0 ;;\n    '))
             os.killpg(proc.pid, signal.SIGTERM)
             proc.wait(timeout=10)
         finally:
@@ -1061,6 +1089,8 @@ echo "gh: no clone" >&2; exit 1
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
         self.assertIn('machine remove host_test1 --yes', self.bb_calls())
+        # The removal can take longer than the caller waits, so the tokens are gone before it starts.
+        self.assertEqual((self.home / 'scratch-left').read_text(), '')
 
     def onboard_new(self, *extra, **env):
         return self.fleet('onboard', 'ubuntu@box.example', 'box', '--account', 'new', '--no-bb', *extra,
@@ -1905,6 +1935,18 @@ class OnboardAccount(FleetBase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('exists and has no fleet login', result.stderr)
         self.assertEqual(self.root('cat ~new/.ssh/authorized_keys; ls /etc/sudoers.d').stdout.count('fleet'), 0)
+        # Another fleet's login line does not make it ours either.
+        self.root("printf '# BEGIN fleet\\ncert-authority,principals=\"me\" ssh-ed25519 AAAA\\n# END fleet\\n' > ~new/.ssh/authorized_keys")
+        self.assertNotEqual(self.create(sudo=1).returncode, 0)
+        self.assertNotIn('fleet', self.root('ls /etc/sudoers.d').stdout)
+
+    def test_an_old_home_without_an_account_is_left_alone(self):
+        self.root('mkdir -p /localhome/new/.ssh; echo keep > /localhome/new/data; chown -R 1001:1001 /localhome/new')
+        result = self.create()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exists without an account', result.stderr)
+        self.assertEqual(self.root('cat /localhome/new/data').stdout, 'keep\n')
+        self.assertNotEqual(self.root('getent passwd new', check=False).returncode, 0)
 
     def test_a_failed_creation_leaves_no_account(self):
         # Without this, the next run would take its own half-made account for someone else's.

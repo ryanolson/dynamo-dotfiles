@@ -1,7 +1,7 @@
 # Headless machine onboarding: `fleet onboard`
 
-Status: in progress. `fleet onboard` is built with tests: enrollment, dotfiles, agent, short SSH name (commit and push), and the bb machine. Not built: the broker deploy, and the `brev-up` change.
-Updated: 2026-12-23
+Status: in progress. `fleet onboard` is built with tests: enrollment, dotfiles, agent, short SSH name (commit and push), and the bb machine. `--account` and `--bb-door` are built with tests, and the Fleet app runs them. Not built: the broker deploy, and the `brev-up` change.
+Updated: 2026-12-28
 
 ## Goal
 
@@ -9,6 +9,7 @@ One command on the admin laptop takes a machine that only has SSH and puts it in
 
 ```
 fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias] [--no-bb] [--host-key SHA256:FINGERPRINT]
+              [--account USER [--sudo]] [--bb-door HOST:PORT --bb-peer NAME]
 ```
 
 ## What exists now
@@ -28,6 +29,7 @@ fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias]
 Each step converges, so a failed run is repaired by running the same command again. This is the rule `fleet worker enroll` already follows.
 
 1. Check the host key, then that `ssh HOST true` works. `--jump` adds a `ProxyJump`.
+   With `--account`, create that Linux account through the admin login first. It gets the fleet CA line in `authorized_keys`, so the laptop logs in to it with its fleet SSH certificate. The later steps use that account.
 2. Send `fleet invite NAME --dotfiles` to the machine on stdin, as `brev-up` does. This installs the dotfiles, installs `fleet`, enrolls, and runs `fleet timer install`.
 3. Run `fleet agent install` on the machine. `fleet install-pylon` is not part of it, as in `brev-up`.
 4. Add the machine to `broker/ssh-hosts.json` in a fleet-config checkout (`--fleet-config`, default `~/repos/fleet-config`, cloned from the dotfiles' GitHub account when missing), then commit and push that file. A jump host must name an alias that the file lists earlier, or the broker does not start. Print the deploy step.
@@ -56,6 +58,10 @@ An entry has an alias, a hostname, a user, an optional jump host, and a host key
 ## bb phase
 
 Built. bb chooses the address in the enrollment command from its server routes. `fleet onboard` reads the address from that command and proves that the machine reaches it. When it is `http://127.0.0.1:38900`, the local end of the fleet `bb` tunnel, `fleet onboard` first copies the laptop's own tunnel to the machine.
+
+`--bb-door` is for a machine that is not in the tailnet, when bb gives out its tailnet address. bb has one address for all machines, so `fleet onboard` changes it in two places: in the printed command, and in the first line of the install script, from which bb's installer takes the address that it keeps. The machine learns bb's other addresses later, but uses one only when it answers. bb's own **Local network** route was rejected: it is plain HTTP, and the machine keys would cross the network unencrypted.
+
+Checked on 2026-12-28 with a separate bb 0.52.0 server in a container, with **Require sign-in** on and an address that did not resolve: the machine enrolled and connected, and another user of the machine got 401 from bb through the tunnel port.
 
 It runs `bb machine create --provider manual`, checks the address, sends the printed command to the machine on standard input, and renames the host to NAME. A failure after the host exists removes the pending host. The step does nothing when a bb machine with that name exists.
 
