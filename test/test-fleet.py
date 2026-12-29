@@ -1131,6 +1131,58 @@ echo "gh: no clone" >&2; exit 1
         self.assertIn('could not create the account new', result.stderr)
         self.assertFalse([1 for _, stdin in self.ssh_calls() if '--token' in stdin])
 
+    def test_a_program_answers_the_password_requests(self):
+        self.enroll()
+        self.onboard_setup()
+        ask = self.home / 'bin/ask'
+        ask.write_text('#!/bin/sh\necho "$1" >> "$HOME/asked"\nn=$(wc -l < "$HOME/asked")\n[ ! -e "$HOME/ask-refuses" ] || exit 1\n[ $n -gt 1 ] && echo "right pass" || echo "wrong pass"\n')
+        ask.chmod(0o700)
+        # sudo reads one line of standard input, and takes only the second password.
+        ssh = self.home / 'bin/ssh'
+        ssh.write_text(self.FAKE_SSH.replace('        *"| sudo bash")', """        *"sudo -k -S"*)
+            IFS= read -r pass; printf '%s\\n' "$pass" > "$HOME/ssh-$n.stdin"; [ "$pass" = "right pass" ] || exit 1
+            case "$a" in *base64*) touch "$HOME/account" ;; esac; exit 0 ;;
+        *"| sudo bash")"""))
+        (self.home / 'sudo-asks').write_text('')
+        progress = self.home / 'progress'
+        env = dict(FLEET_ASKPASS=str(ask), FLEET_PROGRESS=str(progress))
+        result = self.onboard_new(**env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / 'asked').read_text().splitlines(), ['sudo password for ubuntu@box.example'] * 2)
+        everything = result.stdout + result.stderr + progress.read_text() + ''.join('\n'.join(args) for args, _ in self.ssh_calls())
+        self.assertNotIn('right pass', everything)
+        self.assertNotIn('wrong pass', everything)
+        self.assertEqual([x for x in progress.read_text().splitlines()][:3], ['== ssh ubuntu@box.example', '== account new', '== fleet enrollment'])
+        # Only the login that exists now can ask. The new account has no password.
+        self.assertTrue(all('BatchMode=yes' in args[1:3] for args, _ in self.ssh_calls() if 'new@box.example' in args))
+        self.assertTrue(all('BatchMode=no' in args[1:3] for args, _ in self.ssh_calls() if 'ubuntu@box.example' in args))
+        self.assertFalse(list(self.home.glob('**/.fleet.*')))
+        # A refused request stops the run before anything goes to the machine.
+        (self.home / 'account').unlink()
+        (self.home / 'ask-refuses').write_text('')
+        before = len(self.ssh_calls())
+        result = self.onboard_new(**env)
+        self.assertIn('sudo needs a password', result.stderr)
+        self.assertEqual(progress.read_text().splitlines()[-1], 'fleet: stopped: sudo needs a password')
+        self.assertFalse([1 for args, stdin in self.ssh_calls()[before:] if '--token' in stdin or 'base64' in args[-1]])
+
+    def test_bootstrap_sends_nothing_of_the_fleet(self):
+        self.enroll()
+        sha = self.onboard_setup()
+        result = self.fleet('bootstrap', 'ubuntu@box.example', '--jump', 'desk', **self.onboard_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('not in the fleet', result.stdout)
+        scripts = [stdin for _, stdin in self.ssh_calls() if stdin]
+        self.assertEqual(len(scripts), 1)
+        self.assertIn(f'https://raw.githubusercontent.com/owner/dots/{sha}/bootstrap.sh', scripts[0])
+        self.assertIn(f"DOTFILES_REF='{sha}'", scripts[0])
+        for word in ('--token', 'enroll', 'ca.example', 'BBTOKEN', 'join.sh'):
+            self.assertNotIn(word, scripts[0])
+        self.assertEqual(self.bb_calls(), [])
+        self.assertTrue(all('-J' in args and 'desk' in args for args, _ in self.ssh_calls()))
+        self.assertNotEqual(self.fleet('bootstrap', 'box', '--sudo', **self.onboard_env).returncode, 0)
+        self.assertNotEqual(self.fleet('bootstrap', 'box', '--no-bb', **self.onboard_env).returncode, 0)
+
     def test_onboard_refuses_bad_account_and_door_options(self):
         self.onboard_setup()
         for extra in (['--account', 'root'], ['--account', "x'y"], ['--account', 'a.b'], ['--sudo'],
@@ -1928,6 +1980,43 @@ class OnboardAccount(FleetBase):
         self.assertEqual(self.create(sudo=1).returncode, 0)
         self.assertEqual(self.root('cat ~new/.ssh/authorized_keys').stdout, before)
         self.assertEqual(self.login('me').stdout.split('\n')[2:4], ['new docker', 'root'])
+
+    def test_bootstrap_with_passwords_only(self):
+        """The machine lets the admin in with a password, and its sudo asks for the same one."""
+        self.enroll()
+        address = self.login('me').args[-2].split('@')[1]
+        self.root("echo 'admin:pass word' | chpasswd; echo 'admin ALL=(ALL:ALL) ALL' > /etc/sudoers.d/admin; "
+                  "printf '#!/bin/sh\\necho \"echo ran as \\$(id -un) ref \\$DOTFILES_REF >&2\" > \"$3\"\\n' > /usr/bin/curl; chmod 755 /usr/bin/curl")
+        for name, body in {
+            'ssh': f'#!/bin/sh\nexec /usr/bin/ssh -F "$HOME/ssh_config" "$@"\n',
+            'ask': '#!/bin/sh\necho "$1" >> "$HOME/asked"\n[ "$(wc -l < "$HOME/asked")" -gt 1 ] && echo "pass word" || echo wrong\n',
+            'step': '#!/bin/sh\n[ "$1 $2" = "ssh config" ] && cut -d" " -f1,2 "$HOME/ca.pub"\n',
+        }.items():
+            (self.home / 'bin' / name).write_text(body)
+            (self.home / 'bin' / name).chmod(0o700)
+        (self.home / 'ssh_config').write_text(
+            f'Host *\n UserKnownHostsFile {self.home}/known\n IdentityAgent none\n IdentityFile {self.home}/user\n CertificateFile {self.home}/user-cert.pub\n')
+        (self.home / 'tmp').mkdir()
+        repo, sha = FleetLaptop.source_repo(self)
+        env = dict(FLEET_SOURCE=str(repo), DOTFILES_NAME='T', DOTFILES_EMAIL='t@example.com', TMPDIR=str(self.home / 'tmp'),
+                   FLEET_ASKPASS=str(self.home / 'bin/ask'), FLEET_STEP=str(self.home / 'bin/step'))
+        key = self.fleet('host-key', f'admin@{address}', **env).stdout.strip()
+        (self.home / 'fleet-principal').write_text('')
+        config = self.home / '.config/fleet/config'
+        config.write_text(''.join(line for line in config.read_text().splitlines(True) if not line.startswith('principal=')) + 'principal=me\n')
+        result = self.fleet('bootstrap', f'admin@{address}', '--host-key', key, '--account', 'new', '--sudo', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'ran as new ref {sha}', result.stderr)
+        # One wrong answer to ssh, the right one, then one for sudo. The shared connection saves the rest.
+        asked = (self.home / 'asked').read_text().splitlines()
+        self.assertEqual(len(asked), 3, asked)
+        self.assertIn(f'admin@{address}', asked[0])
+        self.assertEqual(asked[2], f'sudo password for admin@{address}')
+        self.assertNotIn('pass word', result.stdout + result.stderr)
+        # With the key known, the check needs no login.
+        self.assertEqual(self.fleet('host-key', f'admin@{address}', **env).stdout, 'known\n')
+        self.assertEqual(list((self.home / 'tmp').iterdir()), [])
+        self.assertNotIn(str(self.home), subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout, 'the shared connection ended')
 
     def test_an_account_of_someone_else_is_left_alone(self):
         self.root('useradd -m -b /localhome new; install -d -o new /localhome/new/.ssh; echo "ssh-ed25519 AAAA x" > /localhome/new/.ssh/authorized_keys')

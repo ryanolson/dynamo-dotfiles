@@ -52,14 +52,20 @@ CONFIG_ITEM="${FLEET_CONFIG_ITEM:-op://Personal/Fleet config}"
 ENROLL_QUIET=0
 SSH_RENEW_BEFORE=8h
 
-CLEANUP=() BB_WAITING="" BB_PENDING=""
+CLEANUP=() BB_WAITING="" BB_PENDING="" SSH_MASTER=""
 cleanup() {
+    # The shared connection of fleet onboard is a process of its own, which no signal to this one stops.
+    [[ -z "$SSH_MASTER" ]] || ssh -o ControlPath="$SSH_MASTER" -O exit -- host </dev/null >/dev/null 2>&1 || true
     # Secrets first: bb_abandon waits for the network, and a caller can kill a slow cleanup.
     rm -rf "${CLEANUP[@]+"${CLEANUP[@]}"}"
     [[ -z "$BB_WAITING$BB_PENDING" ]] || bb_abandon
 }
 trap cleanup EXIT
-fail() { printf 'fleet: %s\n' "$*" >&2; exit 1; }
+# For a program that runs fleet in a terminal: the file FLEET_PROGRESS gets only lines of fleet itself. The
+# terminal also shows what a new machine prints, which can look the same.
+progress() { [[ -z "${FLEET_PROGRESS:-}" ]] || printf '%s\n' "$*" >> "$FLEET_PROGRESS"; }
+heading() { printf '== %s\n' "$*" >&2; progress "== $*"; }
+fail() { printf 'fleet: %s\n' "$*" >&2; progress "fleet: $*"; exit 1; }
 # Sets SCRATCH in the caller; a $(...) subshell would lose the cleanup entry.
 scratch() { SCRATCH=$(mktemp -d "${1:-${TMPDIR:-/tmp}}/.fleet.XXXXXX"); CLEANUP+=("$SCRATCH"); }
 
@@ -85,6 +91,9 @@ Laptop (has 1Password):
                                         ssh-hosts.json in a fleet-config checkout (commit and push, no
                                         deploy), and add HOST to bb. Safe to run again after a failure.
                                         An unknown host key needs your yes, or --host-key.
+  bootstrap [USER@]HOST [--jump ALIAS] [--host-key SHA256:FINGERPRINT] [--account USER [--sudo]]
+                                        Over SSH: install the dotfiles and the tools on a temporary HOST, and
+                                        nothing of the fleet.
                                         --account: log in as [USER@]HOST only to create the Linux account
                                         USER, which accepts fleet logins only, and put that account in
                                         the fleet. --sudo gives it sudo without a password, and docker.
@@ -724,6 +733,29 @@ github_slug() {
     printf '%s\n' "$slug"
 }
 
+# Sets repo and ref in the caller: the GitHub repository of the dotfiles, and the commit of this laptop unless
+# ref has one. A new machine downloads its scripts from this commit, so it must be on GitHub.
+dotfiles_commit() {
+    local src origin
+    src="${FLEET_SOURCE:-$(chezmoi source-path 2>/dev/null || true)}"
+    [[ -n "$src" && -d "$src/.git" ]] || fail 'cannot find the dotfiles source; set FLEET_SOURCE'
+    origin=$(git -C "$src" remote get-url origin)
+    repo=$(github_slug "$origin") || fail "origin is not a GitHub repository: $origin"
+    [[ -z "$ref" ]] || return 0
+    ref=$(git -C "$src" rev-parse HEAD)
+    git -C "$src" branch -r --contains "$ref" 2>/dev/null | grep -q 'origin/' ||
+        fail "commit $ref is not on origin; push it first or pass --ref"
+}
+
+# Sets dotfiles_name and dotfiles_email in the caller. bootstrap.sh cannot ask for these without a terminal.
+dotfiles_identity() {
+    dotfiles_name="${DOTFILES_NAME:-}" dotfiles_email="${DOTFILES_EMAIL:-}"
+    [[ -n "$dotfiles_name" ]] || dotfiles_name=$(chezmoi execute-template '{{ .name }}' 2>/dev/null || true)
+    [[ -n "$dotfiles_email" ]] || dotfiles_email=$(chezmoi execute-template '{{ .email }}' 2>/dev/null || true)
+    [[ "$dotfiles_name" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._+-]*$ ]] || fail 'cannot read your name for the dotfiles; set DOTFILES_NAME (letters, digits, space, . _ + -)'
+    [[ "$dotfiles_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail 'cannot read your email for the dotfiles; set DOTFILES_EMAIL'
+}
+
 cmd_invite() {
     [[ $# -ge 1 ]] || fail 'usage: fleet invite NAME [--san NAME]... [--dotfiles] [--no-trust] [--principal NAME] [--ref COMMIT]'
     valid_name "$1" || fail 'invalid NAME'
@@ -739,17 +771,8 @@ cmd_invite() {
             *) fail "unknown option $1" ;;
         esac
     done
-    local src origin repo
-    src="${FLEET_SOURCE:-$(chezmoi source-path 2>/dev/null || true)}"
-    [[ -n "$src" && -d "$src/.git" ]] || fail 'cannot find the dotfiles source; set FLEET_SOURCE'
-    origin=$(git -C "$src" remote get-url origin)
-    repo=$(github_slug "$origin") || fail "origin is not a GitHub repository: $origin"
-    # The join script and fleet come from this commit, so it must be on GitHub.
-    if [[ -z "$ref" ]]; then
-        ref=$(git -C "$src" rev-parse HEAD)
-        git -C "$src" branch -r --contains "$ref" 2>/dev/null | grep -q 'origin/' ||
-            fail "commit $ref is not on origin; push it first or pass --ref"
-    fi
+    local repo
+    dotfiles_commit
     TOKEN_TTL=15m
     local out
     scratch; out="$SCRATCH"
@@ -924,12 +947,22 @@ EOF
 
 # Laptop: the ssh commands for HOST. Uses host and jump, and sets ssh_cmd, which wants a known host key, and
 # ssh_any, which does not say.
+# With "ask", ssh can ask for the password of HOST: at the terminal, or through the program FLEET_ASKPASS. It
+# asks once, because every later ssh uses the same connection.
 onboard_ssh() {
     ssh_cmd=(ssh -o BatchMode=yes)
+    if [[ "${1:-}" == ask ]] && [[ -n "${FLEET_ASKPASS:-}" || -t 0 ]]; then
+        [[ -z "${FLEET_ASKPASS:-}" ]] || export SSH_ASKPASS="$FLEET_ASKPASS" SSH_ASKPASS_REQUIRE=force
+        scratch; SSH_MASTER="$SCRATCH/m"
+        ssh_cmd=(ssh -o BatchMode=no -o ControlMaster=auto -o ControlPath="$SSH_MASTER" -o ControlPersist=600)
+    fi
     [[ -z "$jump" ]] || ssh_cmd+=(-J "$jump")
     ssh_any=("${ssh_cmd[@]}")
     ssh_cmd+=(-o StrictHostKeyChecking=yes)
 }
+
+valid_host_key() { [[ "$1" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail 'invalid --host-key (SHA256:..., as ssh-keygen -lf prints it)'; }
+valid_account() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$1" != root ]] || fail 'invalid --account (a Linux user name, not root)'; }
 
 # Laptop: log in to HOST. Returns 1 when ssh does not know its host key: then the key is in $known. Sets
 # known_file, where ssh keeps the keys of HOST. Uses host, ssh_cmd, and ssh_any.
@@ -946,6 +979,8 @@ read_host_key() {
             ssh_cmd+=(-o UserKnownHostsFile="$known_file") ;;
     esac
     if "${ssh_cmd[@]}" -- "$host" true </dev/null 2> "$work/err"; then return 0; fi
+    # ssh checks the key before it logs in. Without a way to ask, a password login ends here.
+    if [[ "${read_only:-}" == 1 ]] && grep -q 'Permission denied' "$work/err"; then return 0; fi
     if ! grep -q 'host key is known for .* and you have requested strict checking' "$work/err"; then
         cat "$work/err" >&2
         ! grep -q 'IDENTIFICATION HAS CHANGED' "$work/err" ||
@@ -965,7 +1000,7 @@ read_host_key() {
 # Laptop: for a program without a terminal, which shows the fingerprint and passes it to fleet onboard.
 cmd_host_key() {
     [[ $# -ge 1 ]] || fail 'usage: fleet host-key [USER@]HOST [--jump ALIAS]'
-    local host="$1" jump="" ssh_cmd ssh_any known known_file; shift
+    local host="$1" jump="" ssh_cmd ssh_any known known_file read_only=1; shift
     valid_ssh_host "$host" || fail 'invalid HOST'
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -1049,8 +1084,10 @@ EOF
 # Laptop: create ACCOUNT on HOST through an admin login, and make host that account. Uses host, account,
 # account_sudo, and ssh_cmd of cmd_onboard.
 onboard_account() {
-    local admin="$host" user_ca script tty=()
+    local admin="$host" user_ca script tty=() as_root="sudo bash" password="" try login=("${ssh_cmd[@]}")
     host="$account@${host#*@}"
+    # The new account has no password to ask for, and needs a connection of its own. ssh uses the first value.
+    ssh_cmd=(ssh -o BatchMode=yes -o ControlPath=none "${ssh_cmd[@]:1}")
     local works=0
     # Without a login the account can be missing, or someone else's: the script tells them apart.
     if "${ssh_cmd[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
@@ -1065,15 +1102,35 @@ onboard_account() {
     ca_flags
     user_ca=$("$STEP" ssh config --roots "${CA[@]}") || fail 'could not read the SSH user CA'
     [[ "$user_ca" =~ ^(ecdsa-sha2-nistp[0-9]{3}|ssh-ed25519)\ [A-Za-z0-9+/=]+$ ]] || fail 'the SSH user CA has an unknown form'
-    if ! "${ssh_cmd[@]}" -- "$admin" sudo -n true </dev/null >/dev/null 2>&1; then
-        [[ -t 0 ]] || fail "sudo on ${admin#*@} asks for a password. Run this fleet onboard command in a terminal, where it can ask you."
-        tty=(-t)
+    if [[ "$("${login[@]}" -- "$admin" id -u </dev/null)" == 0 ]]; then
+        as_root=bash
+    elif ! "${login[@]}" -- "$admin" sudo -n true </dev/null >/dev/null 2>&1; then
+        if [[ -n "${FLEET_ASKPASS:-}" ]]; then
+            # The password goes to sudo on standard input, and into no argument. -k: a sudo that does not ask
+            # would leave it for the next reader.
+            for try in 1 2 3; do
+                password=$("$FLEET_ASKPASS" "sudo password for $admin") || fail 'stopped: sudo needs a password'
+                if printf '%s\n' "$password" | "${login[@]}" -- "$admin" "sudo -k -S -p '' true" >/dev/null 2>&1; then break; fi
+                printf 'sudo refused the password (%s of 3)\n' "$try" >&2
+                password=""
+            done
+            [[ -n "$password" ]] || fail "sudo on ${admin#*@} refused the password of ${admin%@*}, or this user cannot use sudo"
+        elif [[ -t 0 ]]; then
+            tty=(-t)
+        else
+            fail "sudo on ${admin#*@} asks for a password. Run this command in a terminal, where it can ask you."
+        fi
     fi
     script=$(printf "account='%s' ca='%s' principal='%s' sudo=%s\n%s\n" "$account" "$user_ca" "${principal:-ryan}" "$account_sudo" "$ACCOUNT_SCRIPT" |
         base64 | tr -d '\n')
-    # As an argument: standard input can be the terminal that sudo asks. The script holds nothing secret.
-    "${ssh_cmd[@]}" "${tty[@]+"${tty[@]}"}" -- "$admin" "echo $script | base64 -d | sudo bash" >&2 ||
-        fail "could not create the account $account on ${admin#*@}"
+    # As an argument: standard input is for the password. The script holds nothing secret.
+    if [[ -n "$password" ]]; then
+        printf '%s\n' "$password" | "${login[@]}" -- "$admin" \
+            "bash -c 'exec sudo -k -S -p \"\" bash -c \"\$(echo $script | base64 -d)\"'" >&2
+    else
+        "${login[@]}" "${tty[@]+"${tty[@]}"}" -- "$admin" "echo $script | base64 -d | $as_root" >&2
+    fi || fail "could not create the account $account on ${admin#*@}"
+    password=""
     [[ "$works" == 1 ]] || "${ssh_cmd[@]}" -- "$host" true </dev/null ||
         fail "the account $account exists on ${admin#*@}, but ssh does not let it in. Check that your fleet certificate is valid (fleet status), and AllowUsers and AllowGroups in the sshd settings there."
     [[ "$account_sudo" == 0 ]] || "${ssh_cmd[@]}" -- "$host" sudo -n true </dev/null >/dev/null ||
@@ -1095,10 +1152,8 @@ cmd_onboard() {
             --fleet-config) fleet_config="${2:-}"; shift 2 ;;
             --no-alias) alias=0; shift ;;
             --no-bb) bb=0; shift ;;
-            --host-key) [[ "${2:-}" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail 'invalid --host-key (SHA256:..., as ssh-keygen -lf prints it)'
-                host_key="$2"; shift 2 ;;
-            --account) [[ "${2:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$2" != root ]] || fail 'invalid --account (a Linux user name, not root)'
-                account="$2"; shift 2 ;;
+            --host-key) valid_host_key "${2:-}"; host_key="$2"; shift 2 ;;
+            --account) valid_account "${2:-}"; account="$2"; shift 2 ;;
             --sudo) account_sudo=1; shift ;;
             --bb-door) valid_addr "${2:-}" || fail 'invalid --bb-door (HOST:PORT)'; bb_door="$2"; shift 2 ;;
             --bb-peer) valid_name "${2:-}" || fail 'invalid --bb-peer'; bb_peer="$2"; shift 2 ;;
@@ -1111,12 +1166,8 @@ cmd_onboard() {
         [[ "$node" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || fail 'NAME cannot be a short SSH name (lowercase letters, digits, hyphens); pass --no-alias'
         [[ -z "$jump" || "$jump" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || fail '--jump must be a short SSH name (lowercase letters, digits, hyphens) for the ssh-hosts entry; pass --no-alias'
     fi
-    # bootstrap.sh cannot ask for these without a terminal.
-    local dotfiles_name="${DOTFILES_NAME:-}" dotfiles_email="${DOTFILES_EMAIL:-}"
-    [[ -n "$dotfiles_name" ]] || dotfiles_name=$(chezmoi execute-template '{{ .name }}' 2>/dev/null || true)
-    [[ -n "$dotfiles_email" ]] || dotfiles_email=$(chezmoi execute-template '{{ .email }}' 2>/dev/null || true)
-    [[ "$dotfiles_name" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._+-]*$ ]] || fail 'cannot read your name for the dotfiles; set DOTFILES_NAME (letters, digits, space, . _ + -)'
-    [[ "$dotfiles_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail 'cannot read your email for the dotfiles; set DOTFILES_EMAIL'
+    local dotfiles_name dotfiles_email
+    dotfiles_identity
     load_config
     if [[ "$bb" == 1 ]]; then
         # Before anything changes on HOST.
@@ -1124,16 +1175,16 @@ cmd_onboard() {
         bb machine list --json >/dev/null 2>&1 || fail 'bb does not answer; check BB_SERVER_URL and bb access status, or pass --no-bb'
     fi
     local ssh_cmd ssh_any
-    onboard_ssh
+    onboard_ssh ask
 
-    printf '== ssh %s\n' "$host" >&2
+    heading "ssh $host"
     onboard_host_key
     if [[ -n "$account" ]]; then
-        printf '== account %s\n' "$account" >&2
+        heading "account $account"
         onboard_account
     fi
 
-    printf '== fleet enrollment\n' >&2
+    heading 'fleet enrollment'
     local rc=0
     printf '%s\n' 'test -s "${XDG_STATE_HOME:-$HOME/.local/state}/fleet/node.crt"' |
         "${ssh_cmd[@]}" -- "$host" bash -s || rc=$?
@@ -1155,13 +1206,13 @@ cmd_onboard() {
         *) fail "could not check the enrollment on $host" ;;
     esac
 
-    printf '== agent\n' >&2
+    heading 'agent'
     printf '%s\n' 'export PATH="$HOME/.local/bin:$HOME/.pixi/bin:$PATH"' 'fleet agent install </dev/null' |
         "${ssh_cmd[@]}" -- "$host" bash -s || fail "fleet agent install failed on $host"
 
     local hosts_file="$fleet_config/broker/ssh-hosts.json" added="" target_host target_user cfg
     if [[ "$alias" == 1 ]]; then
-        printf '== short ssh name\n' >&2
+        heading 'short ssh name'
         if [[ ! -d "$fleet_config" ]]; then
             # fleet-config is in the same GitHub account as the dotfiles.
             local src slug
@@ -1201,11 +1252,11 @@ cmd_onboard() {
     fi
 
     if [[ "$bb" == 1 ]]; then
-        printf '== bb\n' >&2
+        heading 'bb'
         onboard_bb
     fi
 
-    printf '== check\n' >&2
+    heading 'check'
     local status
     status=$(printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' 'fleet status </dev/null' | "${ssh_cmd[@]}" -- "$host" bash -s) ||
         fail "fleet status failed on $host"
@@ -1213,8 +1264,49 @@ cmd_onboard() {
     printf '%s\n' "$status"
     printf '%s is in the fleet as %s.\n' "$host" "$node"
     if [[ "$added" == added ]]; then
+        progress "next: Deploy the broker on ca-1, so other machines get the name $node on their next renew."
         printf 'next: deploy the broker so other machines get the name on their next renew: copy broker/ from %s to ca-1 and run sudo broker/install.sh there. The broker reads ssh-hosts.json when it starts.\n' "$fleet_config"
     fi
+}
+
+# Laptop: put the tools and the dotfiles on a temporary HOST, and nothing of the fleet: no certificate, no
+# secret, no bb. Whoever else has root there gets nothing that works anywhere else.
+cmd_bootstrap() {
+    [[ $# -ge 1 ]] || fail 'usage: fleet bootstrap [USER@]HOST [--jump ALIAS] [--host-key SHA256:FINGERPRINT] [--account USER [--sudo]]'
+    local host="$1" jump="" host_key="" account="" account_sudo=0 ssh_cmd ssh_any; shift
+    valid_ssh_host "$host" || fail 'invalid HOST'
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --jump) valid_ssh_host "${2:-}" || fail 'invalid --jump'; jump="$2"; shift 2 ;;
+            --host-key) valid_host_key "${2:-}"; host_key="$2"; shift 2 ;;
+            --account) valid_account "${2:-}"; account="$2"; shift 2 ;;
+            --sudo) account_sudo=1; shift ;;
+            *) fail "unknown option $1" ;;
+        esac
+    done
+    [[ "$account_sudo" == 0 || -n "$account" ]] || fail '--sudo needs --account'
+    local dotfiles_name dotfiles_email repo ref=""
+    dotfiles_identity
+    dotfiles_commit
+    load_config
+    onboard_ssh ask
+
+    heading "ssh $host"
+    onboard_host_key
+    if [[ -n "$account" ]]; then
+        heading "account $account"
+        onboard_account
+    fi
+    heading 'dotfiles'
+    "${ssh_cmd[@]}" -- "$host" bash -s <<EOF || fail "the dotfiles did not install on $host. Run the same command again; it is safe to repeat."
+set -euo pipefail
+command -v curl >/dev/null || { echo 'curl is missing on this machine' >&2; exit 1; }
+work=\$(mktemp -d)
+trap 'rm -rf "\$work"' EXIT
+curl -fsSL -o "\$work/bootstrap.sh" 'https://raw.githubusercontent.com/$repo/$ref/bootstrap.sh'
+DOTFILES_REF='$ref' DOTFILES_NAME='$dotfiles_name' DOTFILES_EMAIL='$dotfiles_email' bash "\$work/bootstrap.sh" </dev/null
+EOF
+    printf '%s has the tools and the dotfiles. It is not in the fleet.\n' "$host"
 }
 
 cmd_renew() {
@@ -3547,6 +3639,7 @@ case "$command" in
     enroll-remote) cmd_enroll_remote "$@" ;;
     host-key) cmd_host_key "$@" ;;
     onboard) cmd_onboard "$@" ;;
+    bootstrap) cmd_bootstrap "$@" ;;
     invite) cmd_invite "$@" ;;
     login) cmd_login "$@" ;;
     kill) cmd_kill "$@" ;;
