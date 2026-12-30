@@ -1,7 +1,7 @@
 # Headless machine onboarding: `fleet onboard`
 
-Status: in progress. `fleet onboard` is built with tests: enrollment, dotfiles, agent, short SSH name (commit and push), and the bb machine. `--account` and `--bb-door` are built with tests, and the Fleet app runs them. Not built: the broker deploy, and the `brev-up` change.
-Updated: 2026-12-28
+Status: in progress. `fleet onboard` is built with tests: enrollment, dotfiles, agent, short SSH name (commit and push), and the bb machine. `--account`, `--bb-door`, and `fleet bootstrap` (dotfiles and tools only, for a machine outside the fleet) are built with tests, and the Fleet app runs them. Not built: the broker deploy, and the `brev-up` change.
+Updated: 2026-12-29
 
 ## Goal
 

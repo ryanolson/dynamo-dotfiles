@@ -358,7 +358,7 @@ fleet onboard [USER@]HOST NAME [--jump ALIAS] [--fleet-config PATH] [--no-alias]
 It runs these steps. Each step checks first, so a failed run is repaired by running the same command again.
 
 1. The host key, with `--jump` as an SSH jump host. When ssh does not know the key, `fleet onboard` shows its fingerprint and asks. Compare it with the console of the provider, or with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the machine. Without a terminal, pass the fingerprint with `--host-key`. A changed key always stops it. Nothing goes to the machine before this step passes. `fleet host-key [USER@]HOST [--jump ALIAS]` prints `known`, or the fingerprint of an unknown key.
-   - With `--account USER`, the login `[USER@]HOST` only creates the Linux account `USER` with sudo, and every later step uses that account. The account has no password and accepts fleet SSH certificates only. Its home is next to the home of the admin, because `/home` can be a network mount. `--sudo` adds sudo without a password and the `docker` group, which both give root to every program of that account. An account that exists without a fleet login is left alone, because it can belong to someone else. When sudo asks for a password, run the command in a terminal.
+   - With `--account USER`, the login `[USER@]HOST` only creates the Linux account `USER` with sudo, and every later step uses that account. The account has no password and accepts fleet SSH certificates only. Its home is next to the home of the admin, because `/home` can be a network mount. `--sudo` adds sudo without a password and the `docker` group, which both give root to every program of that account. An account that exists without a fleet login is left alone, because it can belong to someone else. When ssh or sudo needs a password, it asks in the terminal.
 2. Unless the machine is already enrolled, it sends the `fleet invite NAME --dotfiles` command to the machine on standard input. That installs the dotfiles, installs `fleet`, enrolls, and installs the renew timer. `bootstrap.sh` has no terminal there, so `fleet onboard` sends your name and email from chezmoi (or `DOTFILES_NAME` and `DOTFILES_EMAIL`).
 3. `fleet agent install` on the machine.
 4. The short SSH name. It updates the fleet-config checkout (`--fleet-config`, or `FLEET_CONFIG_REPO`, default `~/repos/fleet-config`; it clones `fleet-config` from the same GitHub account as the dotfiles when the folder is missing), adds `NAME` to `broker/ssh-hosts.json` with the host name and user that `ssh -G` reports, commits that file, and pushes. Then deploy the broker: copy `broker/` to the CA host and run `sudo broker/install.sh`. The broker reads the file only when it starts, and it refuses to start when a `jump` names an alias that is not listed earlier, so `fleet onboard` checks that. Other machines get the name on their next renew. `--no-alias` skips this step. `NAME` must then be lowercase letters, digits, and hyphens, and `--jump` must be a short SSH name. The entry holds the address that `ssh -G` reports, so an EC2 public DNS name changes when the instance stops and starts.
@@ -366,6 +366,19 @@ It runs these steps. Each step checks first, so a failed run is repaired by runn
 6. `fleet status` on the machine must show `NAME`.
 
 The enrollment token and the invite command go to the machine on standard input. `fleet onboard` does not join Tailscale.
+
+For a machine that you rent, share, or keep for a few days, use `fleet bootstrap`. It installs the dotfiles and the tools, and nothing that works elsewhere: no certificate, no secrets, no bb.
+
+```bash
+fleet bootstrap [USER@]HOST [--jump ALIAS] [--host-key SHA256:FINGERPRINT] [--account USER [--sudo]]
+```
+
+Two variables let another program run these commands. The Fleet app uses them.
+
+| Variable | Use |
+|---|---|
+| `FLEET_ASKPASS` | A program that ssh and `fleet` run to ask for a password. It gets the question as its argument and prints the answer. A failure stops the run. |
+| `FLEET_PROGRESS` | A file that gets the `== step` headings, the open tasks (`next: `), and the reason of a failure (`fleet: `). The machine can print the same words on the terminal, but not to this file. |
 
 The `OnboardAccount` tests run the account step as root in a container. They need Linux and docker:
 
