@@ -4,7 +4,17 @@
 # which configurations from before 2026-10-15 have.
 CONFIG="$(cat)"
 printf '%s\n' 'Include ~/.ssh/fleet/config'
-CONFIG="$(printf '%s\n' "$CONFIG" | sed -e '\|^Include ~/.ssh/provisioned/config$|d' -e '\|^Include ~/.ssh/fleet/config$|d')"
+# Root on a machine that gets the agent can log in elsewhere, so only these machines can get it. The
+# block turns nothing on. It is before the file of Brev, which turns forwarding on for its hosts.
+AGENT_HOSTS='!spark-p !spark-p.*.ts.net !spark-d !spark-d.*.ts.net !mac-mini-m6 !mac-mini-m6.*.ts.net'
+printf '%s\n' \
+    '# BEGIN agent forwarding (managed by chezmoi). For one login to another machine: ssh -A HOST' \
+    "Host * $AGENT_HOSTS" \
+    '    ForwardAgent no' \
+    'Match all' \
+    '# END agent forwarding'
+CONFIG="$(printf '%s\n' "$CONFIG" | sed -e '\|^Include ~/.ssh/provisioned/config$|d' -e '\|^Include ~/.ssh/fleet/config$|d' \
+    -e '/^# BEGIN agent forwarding/,/^# END agent forwarding$/d')"
 {{- if and (hasKey . "onepassword") .onepassword.ssh_agent }}
 {{- if eq .chezmoi.os "darwin" }}
 # macOS: inject 1Password IdentityAgent if not present
