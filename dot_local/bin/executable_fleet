@@ -94,14 +94,15 @@ Laptop (has 1Password):
                                         ssh-hosts.json in a fleet-config checkout (commit and push, no
                                         deploy), and add HOST to bb. Safe to run again after a failure.
                                         An unknown host key needs your yes, or --host-key.
-  bootstrap [USER@]HOST [--jump ALIAS] [--host-key SHA256:FINGERPRINT] [--account USER [--sudo]]
-                                        Over SSH: install the dotfiles and the tools on a temporary HOST, and
-                                        nothing of the fleet.
                                         --account: log in as [USER@]HOST only to create the Linux account
                                         USER, which accepts fleet logins only, and put that account in
                                         the fleet. --sudo gives it sudo without a password, and docker.
                                         --bb-door: HOST reaches bb through a fleet tunnel to this fleet
                                         door, whose certificate has the fleet name of --bb-peer.
+  bootstrap [USER@]HOST [--jump ALIAS] [--host-key SHA256:FINGERPRINT] [--account USER [--sudo]]
+                                        Over SSH: install the dotfiles and the tools on a temporary HOST, and
+                                        nothing of the fleet.
+                                        --account: create the Linux account USER for it, as above.
   login [NAME]                          Enroll this laptop as an admin, without login trust, and
                                         schedule renewal. Without fleet init, read the settings
                                         from op://Personal/Fleet config. Run it again after the
@@ -953,12 +954,13 @@ EOF
 # With "ask", ssh can ask for the password of HOST: at the terminal, or through the program FLEET_ASKPASS. It
 # asks once, because every later ssh uses the same connection.
 onboard_ssh() {
-    ssh_cmd=(ssh -o BatchMode=yes)
+    # -a: the owner's settings can forward the agent, and root on the machine could then log in elsewhere.
+    ssh_cmd=(ssh -o BatchMode=yes -a -x)
     if [[ "${1:-}" == ask ]] && [[ -n "${FLEET_ASKPASS:-}" || -t 0 ]]; then
         [[ -z "${FLEET_ASKPASS:-}" ]] || export SSH_ASKPASS="$FLEET_ASKPASS" SSH_ASKPASS_REQUIRE=force
         # Not in CLEANUP: its socket has to stay until the connection ends.
         SSH_MASTER="$(mktemp -d "${TMPDIR:-/tmp}/.fleet.XXXXXX")/m"
-        ssh_cmd=(ssh -o BatchMode=no -o ControlMaster=auto -o ControlPath="$SSH_MASTER" -o ControlPersist=600)
+        ssh_cmd=(ssh -o BatchMode=no -o ControlMaster=auto -o ControlPath="$SSH_MASTER" -o ControlPersist=600 -a -x)
     fi
     [[ -z "$jump" ]] || ssh_cmd+=(-J "$jump")
     ssh_any=("${ssh_cmd[@]}")
@@ -971,9 +973,11 @@ valid_account() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$1" != root ]] || fail
 # Laptop: log in to HOST. Returns 1 when ssh does not know its host key: then the key is in $known. Sets
 # known_file, where ssh keeps the keys of HOST. Uses host, ssh_cmd, and ssh_any.
 read_host_key() {
-    local work
+    local work target
     scratch; work="$SCRATCH"
-    known_file=$("${ssh_cmd[@]}" -G -- "$host" </dev/null | awk '$1 == "userknownhostsfile" { print $2; exit }')
+    "${ssh_cmd[@]}" -G -- "$host" </dev/null > "$work/settings"
+    known_file=$(awk '$1 == "userknownhostsfile" { print $2; exit }' "$work/settings")
+    target=$(awk '$1 == "user" { u = $2 } $1 == "hostname" { h = $2 } END { print u "@" h }' "$work/settings")
     case "$known_file" in
         "~/"*) known_file="$HOME/${known_file#"~/"}" ;;
         /dev/null | none | "")
@@ -983,8 +987,9 @@ read_host_key() {
             ssh_cmd+=(-o UserKnownHostsFile="$known_file") ;;
     esac
     if "${ssh_cmd[@]}" -- "$host" true </dev/null 2> "$work/err"; then return 0; fi
-    # ssh checks the key before it logs in. Without a way to ask, a password login ends here.
-    if [[ "${read_only:-}" == 1 ]] && grep -q 'Permission denied' "$work/err"; then return 0; fi
+    # ssh checks the key before it logs in. Without a way to ask, a password login ends here. The jump host
+    # can refuse the login too, and then nobody has seen the key.
+    if [[ "${read_only:-}" == 1 ]] && grep -qF "$target: Permission denied" "$work/err"; then return 0; fi
     if ! grep -q 'host key is known for .* and you have requested strict checking' "$work/err"; then
         cat "$work/err" >&2
         ! grep -q 'IDENTIFICATION HAS CHANGED' "$work/err" ||

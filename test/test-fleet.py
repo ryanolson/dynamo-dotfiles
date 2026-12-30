@@ -1187,6 +1187,38 @@ echo "gh: no clone" >&2; exit 1
         self.assertNotEqual(self.fleet('bootstrap', 'box', '--sudo', **self.onboard_env).returncode, 0)
         self.assertNotEqual(self.fleet('bootstrap', 'box', '--no-bb', **self.onboard_env).returncode, 0)
 
+    def test_no_machine_gets_the_use_of_the_ssh_agent(self):
+        """The owner's ssh config can forward the agent to every host. Its root could then log in elsewhere."""
+        self.enroll()
+        self.onboard_setup()
+        runs = [('host-key', 'ubuntu@box.example'), ('bootstrap', 'ubuntu@box.example', '--jump', 'desk'),
+                ('bootstrap', 'ubuntu@box.example', '--account', 'new')]
+        for run in runs:
+            self.assertEqual(self.fleet(*run, **self.onboard_env).returncode, 0)
+        (self.home / 'account').unlink()
+        self.assertEqual(self.onboard_new().returncode, 0)
+        calls = [args for args, _ in self.ssh_calls()]
+        self.assertGreater(len(calls), 12)
+        for args in calls:
+            self.assertIn('-a', args[:args.index('--')], args)
+            self.assertIn('-x', args[:args.index('--')], args)
+
+    def test_a_refusal_of_the_jump_host_says_nothing_about_the_key(self):
+        self.enroll()
+        self.onboard_setup()
+        ssh = self.home / 'bin/ssh'
+        for who, status, stdout in [('ryan@desk', 1, ''), ('ubuntu@203.0.113.7', 0, 'known\n')]:
+            ssh.write_text('#!/bin/sh\nfor a in "$@"; do [ "$a" = -G ] && { printf "hostname 203.0.113.7\\nuser ubuntu\\n"; exit; }; done\n'
+                           f'echo "{who}: Permission denied (publickey,password)." >&2; exit 255\n')
+            result = self.fleet('host-key', 'ubuntu@box.example', '--jump', 'desk', **self.onboard_env)
+            self.assertEqual((result.returncode, result.stdout), (status, stdout), result.stderr)
+
+    def test_the_help_of_bootstrap_names_no_option_of_onboard(self):
+        text = self.fleet('--help').stdout
+        part = text[text.index('  bootstrap ['):text.index('  login [NAME]')]
+        for word in ('--bb-door', 'put that account in'):
+            self.assertNotIn(word, part)
+
     def test_onboard_refuses_bad_account_and_door_options(self):
         self.onboard_setup()
         for extra in (['--account', 'root'], ['--account', "x'y"], ['--account', 'a.b'], ['--sudo'],
