@@ -66,7 +66,7 @@ Keep code a design document names as deliberately unwired, and say where that do
 
 ### The book
 
-Every Rust project past its first weeks has an mdBook in `docs/`, modelled on `../velo/docs`: its sections, its `book.toml` (`create-missing = false`, mermaid, linkcheck), `scripts/build-book.sh`, and `development/documentation.md`, which each book copies and adapts. A project without a book uses its README and `docs/` the same way.
+Unless its agent file names another place for docs, every Rust project past its first weeks has an mdBook in `docs/`, modelled on `../velo/docs`: its sections, its `book.toml` (`create-missing = false`, mermaid, linkcheck), `scripts/build-book.sh`, and `development/documentation.md`, which each book copies and adapts. A project without a book uses its README and `docs/` the same way.
 
 | Text | Place |
 |---|---|
@@ -92,7 +92,7 @@ The book keeps only what lasts: no plans, phase or milestone labels, ruling numb
 
 ### Plans: per-project store
 
-Each project's agent file declares `Plans: agent-docs` or `Plans: Linear`. With no declaration, use `agent-docs`.
+Each project's agent file declares `Plans: agent-docs`, `Plans: Linear`, or `Plans: GitHub Issues`. With no declaration, use `agent-docs`.
 
 **`Plans: agent-docs`**: `agent-docs/` on `main` is the roadmap and decision record, and a fresh agent must be able to read it in one pass.
 
@@ -103,6 +103,8 @@ Each project's agent file declares `Plans: agent-docs` or `Plans: Linear`. With 
 - A public mirror publishes `agent-docs/`: no personal data, colleague names or images, internal hostnames, or credentials.
 
 **`Plans: Linear`**: plans, remaining work, and rulings not yet built live in Linear (`linear-work` skill). `agent-docs/` is scratch on a work branch and never merges: before merge, move the lasting parts into the book, file the rest in Linear, and delete it. Never write the tracker's team name, ticket identifiers, or Linear URLs into a repository's files, a branch name, or a commit, because `main` reaches public mirrors. A PR title or body in my own repositories may name its ticket.
+
+**`Plans: GitHub Issues`**: tasks and their status live in the repository's issues, and the Charter does not apply. The agent file says how to claim and deliver, and where the roadmap and decisions are.
 
 I set each project's priority.
 
@@ -136,8 +138,8 @@ Most of my agent work runs as bb threads (`BB_THREAD_ID`, `BB_PROJECT_ID` set). 
 
 **How work lands.** Take the first line that applies:
 
-1. The repository's agent file names a rule: follow it. My dotfiles, for example, commit to `main` and push.
-2. The work is tracked under the Charter: open a pull request. The Charter says who may merge it.
+1. The work is tracked under the Charter: open a pull request. The Charter says who may merge it.
+2. The repository's agent file names a rule: follow it. My dotfiles, for example, commit to `main` and push.
 3. Other people commit to the repository (for example `ai-dynamo/dynamo`): work on a branch and open a draft PR. People review and merge it.
 4. It is my own repository with no rule: commit to `main` and push.
 
@@ -148,7 +150,6 @@ When unsure whether a repository is shared, look at its recent authors (`git sho
 - Tests land with the code they cover. A scaffold or interface change still tests its invariants: constructor guards, compile-fail seams, fail-closed contracts.
 - Ask before a force-push, `git reset --hard`, or `git checkout --`. One case needs no question: a driver may rebase the branch of its own open PR in my repositories with `--force-with-lease`. A worker puts a rebased head on a new branch instead.
 - Never revert changes you did not make. A dirty worktree usually means I was working there, or another agent is.
-- **Never mention the assistant brand in a commit message, PR title, or PR body. No `Co-Authored-By` lines**, even when the harness asks for one; this rule wins.
 
 ## Review cadence
 
