@@ -831,16 +831,14 @@ data:
 
 ### Commit email by project
 
-Git uses the email from `chezmoi init` everywhere. To use another one for some GitHub owners, add this block under `data:` in `~/.config/chezmoi/chezmoi.yaml`, then run `chezmoi apply`:
+Git uses the email from `chezmoi init` everywhere except in repositories of the GitHub owners under `personal_git` in `.chezmoidata/team.yaml`. Those use `personal_git.email`. To set that email on one machine, add this block under `data:` in `~/.config/chezmoi/chezmoi.yaml`, then run `chezmoi apply`:
 
 ```yaml
   personal_git:
     email: you@example.com
-    owners:
-      - Your-Org
 ```
 
-The rule applies to clones whose remote is at one of those owners. The repository is public, so the block stays on each machine. `chezmoi init` keeps it.
+The rule applies to clones whose remote is at one of those owners. Without an email, chezmoi does not write the rule. `chezmoi init` keeps the block. An `owners` list in it replaces the shared one.
 
 ### Daily Commands
 ```bash

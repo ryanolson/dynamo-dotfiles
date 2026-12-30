@@ -98,10 +98,10 @@
     helper = !gh auth git-credential
 {{- end }}
 
-{{- with dig "personal_git" nil . }}
+{{- if dig "personal_git" "email" "" . }}
 
 # Repositories of these GitHub owners use the personal email instead of the one above.
-{{-   range .owners }}
+{{-   range .personal_git.owners }}
 [includeIf "hasconfig:remote.*.url:git@github.com:{{ . }}/**"]
     path = ~/.config/git/personal.gitconfig
 [includeIf "hasconfig:remote.*.url:https://github.com/{{ . }}/**"]

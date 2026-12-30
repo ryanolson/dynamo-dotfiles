@@ -16,6 +16,12 @@ email: "your.email@company.com"
 editor: "helix"
 shell: "fish"
 
+# GitHub owners whose repositories use personal_git.email for commits. The name must match
+# the capitalization in the clone URL. Without an email, the rule is not written.
+personal_git:
+  owners:
+    - Open-Sports-Foundation
+
 # SSH hostname for Cursor deep links (cursor://vscode-remote/ssh-remote+HOST/path)
 # Set per-machine during chezmoi init to match local SSH config entry
 cursor_ssh_host: ""
