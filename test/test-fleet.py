@@ -1143,9 +1143,12 @@ echo "gh: no clone" >&2; exit 1
             IFS= read -r pass; printf '%s\\n' "$pass" > "$HOME/ssh-$n.stdin"; [ "$pass" = "right pass" ] || exit 1
             case "$a" in *base64*) touch "$HOME/account" ;; esac; exit 0 ;;
         *"| sudo bash")"""))
+        # The end of the shared connection can hang, so no secret can wait for it.
+        ssh.write_text(ssh.read_text().replace('\n', '\ncase "$*" in *"-O exit"*) ls -A "$TMPDIR"/.fleet.*/ > "$HOME/at-exit"; exit ;; esac\n', 1))
         (self.home / 'sudo-asks').write_text('')
+        (self.home / 'tmp').mkdir()
         progress = self.home / 'progress'
-        env = dict(FLEET_ASKPASS=str(ask), FLEET_PROGRESS=str(progress))
+        env = dict(FLEET_ASKPASS=str(ask), FLEET_PROGRESS=str(progress), TMPDIR=str(self.home / 'tmp'))
         result = self.onboard_new(**env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.home / 'asked').read_text().splitlines(), ['sudo password for ubuntu@box.example'] * 2)
@@ -1156,6 +1159,7 @@ echo "gh: no clone" >&2; exit 1
         # Only the login that exists now can ask. The new account has no password.
         self.assertTrue(all('BatchMode=yes' in args[1:3] for args, _ in self.ssh_calls() if 'new@box.example' in args))
         self.assertTrue(all('BatchMode=no' in args[1:3] for args, _ in self.ssh_calls() if 'ubuntu@box.example' in args))
+        self.assertEqual((self.home / 'at-exit').read_text(), '')
         self.assertFalse(list(self.home.glob('**/.fleet.*')))
         # A refused request stops the run before anything goes to the machine.
         (self.home / 'account').unlink()

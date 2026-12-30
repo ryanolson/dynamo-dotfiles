@@ -54,10 +54,13 @@ SSH_RENEW_BEFORE=8h
 
 CLEANUP=() BB_WAITING="" BB_PENDING="" SSH_MASTER=""
 cleanup() {
-    # The shared connection of fleet onboard is a process of its own, which no signal to this one stops.
-    [[ -z "$SSH_MASTER" ]] || ssh -o ControlPath="$SSH_MASTER" -O exit -- host </dev/null >/dev/null 2>&1 || true
-    # Secrets first: bb_abandon waits for the network, and a caller can kill a slow cleanup.
+    # Secrets first: the rest can wait for the network, and a caller can kill a slow cleanup.
     rm -rf "${CLEANUP[@]+"${CLEANUP[@]}"}"
+    # The shared connection of fleet onboard is a process of its own, which no signal to this one stops.
+    if [[ -n "$SSH_MASTER" ]]; then
+        ssh -o ControlPath="$SSH_MASTER" -O exit -- host </dev/null >/dev/null 2>&1 || true
+        rm -rf "$(dirname "$SSH_MASTER")"
+    fi
     [[ -z "$BB_WAITING$BB_PENDING" ]] || bb_abandon
 }
 trap cleanup EXIT
@@ -953,7 +956,8 @@ onboard_ssh() {
     ssh_cmd=(ssh -o BatchMode=yes)
     if [[ "${1:-}" == ask ]] && [[ -n "${FLEET_ASKPASS:-}" || -t 0 ]]; then
         [[ -z "${FLEET_ASKPASS:-}" ]] || export SSH_ASKPASS="$FLEET_ASKPASS" SSH_ASKPASS_REQUIRE=force
-        scratch; SSH_MASTER="$SCRATCH/m"
+        # Not in CLEANUP: its socket has to stay until the connection ends.
+        SSH_MASTER="$(mktemp -d "${TMPDIR:-/tmp}/.fleet.XXXXXX")/m"
         ssh_cmd=(ssh -o BatchMode=no -o ControlMaster=auto -o ControlPath="$SSH_MASTER" -o ControlPersist=600)
     fi
     [[ -z "$jump" ]] || ssh_cmd+=(-J "$jump")
