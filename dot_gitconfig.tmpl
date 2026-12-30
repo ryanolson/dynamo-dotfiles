@@ -98,14 +98,21 @@
     helper = !gh auth git-credential
 {{- end }}
 
-{{- if dig "personal_git" "email" "" . }}
 
-# Repositories of these GitHub owners use the personal email instead of the one above.
-{{-   range .personal_git.owners }}
-[includeIf "hasconfig:remote.*.url:git@github.com:{{ . }}/**"]
-    path = ~/.config/git/personal.gitconfig
-[includeIf "hasconfig:remote.*.url:https://github.com/{{ . }}/**"]
-    path = ~/.config/git/personal.gitconfig
+# Commit email by project, from git_emails in .chezmoidata/team.yaml. Git compares the
+# case of these patterns, so each name also appears in lower case. A later match wins.
+{{- range $name, $rule := .git_emails }}
+{{-   $sites := list }}
+{{-   range $rule.owners }}{{ $sites = append $sites (list "github.com" (printf "%s/" .)) }}{{ end }}
+{{-   range (dig "hosts" list $rule) }}{{ $sites = append $sites (list . "*/") }}{{ end }}
+{{-   range $sites }}
+{{-     $host := index . 0 }}
+{{-     range (list (index . 1) (index . 1 | lower) | uniq) }}
+{{-       range (list (printf "git@%s:%s**" $host .) (printf "ssh://git@%s*/%s**" $host .) (printf "https://%s/%s**" $host .)) }}
+[includeIf "hasconfig:remote.*.url:{{ . }}"]
+    path = ~/.config/git/{{ $name }}.gitconfig
+{{-       end }}
+{{-     end }}
 {{-   end }}
 {{- end }}
 

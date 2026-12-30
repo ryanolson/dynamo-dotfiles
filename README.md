@@ -831,14 +831,9 @@ data:
 
 ### Commit email by project
 
-Git uses the email from `chezmoi init` everywhere except in repositories of the GitHub owners under `personal_git` in `.chezmoidata/team.yaml`. Those use `personal_git.email`. To set that email on one machine, add this block under `data:` in `~/.config/chezmoi/chezmoi.yaml`, then run `chezmoi apply`:
+`git_emails` in `.chezmoidata/team.yaml` selects the commit email by the GitHub owner or Git host of a repository's remotes. Every other repository uses the `email` from `chezmoi init`. To add an owner, edit that file, push, and run `chezmoi update` on each machine.
 
-```yaml
-  personal_git:
-    email: you@example.com
-```
-
-The rule applies to clones whose remote is at one of those owners. Without an email, chezmoi does not write the rule. `chezmoi init` keeps the block. An `owners` list in it replaces the shared one.
+A repository with no matching remote uses the default. That includes a clone of your own fork without its upstream remote. Check with `git config user.email`.
 
 ### Daily Commands
 ```bash

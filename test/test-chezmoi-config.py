@@ -26,32 +26,40 @@ class ChezmoiConfig(unittest.TestCase):
         # setup-secrets reads this vault; init must not reset a machine's override.
         self.assertIn('    vault: "Corp"\n', self.init(BASE + '    vault: "Corp"\n').stdout)
 
-    def test_init_keeps_the_personal_git_block(self):
-        block = '  personal_git:\n    email: me@example.com\n    owners:\n    - Example-Org\n'
-        self.assertIn(block, self.init(BASE + block).stdout)
-        self.assertNotIn('personal_git', self.init(BASE).stdout)
-
-    def test_the_personal_email_applies_only_to_its_owners(self):
+    def test_the_commit_email_follows_the_remote(self):
+        work, personal, default = 'rolson@nvidia.com', 'rmolson@gmail.com', 'e@example.com'
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             config = home / 'chezmoi.yaml'
-            config.write_text(BASE + '  personal_git:\n    email: me@example.com\n    owners: [Example-Org]\n')
+            config.write_text(BASE)
             for source, target in (('dot_gitconfig.tmpl', '.gitconfig'),
-                                   ('dot_config/git/personal.gitconfig.tmpl', '.config/git/personal.gitconfig')):
+                                   ('dot_config/git/personal.gitconfig.tmpl', '.config/git/personal.gitconfig'),
+                                   ('dot_config/git/work.gitconfig.tmpl', '.config/git/work.gitconfig')):
                 text = subprocess.run(['chezmoi', '--config', str(config), '--source', str(ROOT), 'execute-template'],
                                       input=(ROOT / source).read_text(), capture_output=True, text=True, check=True).stdout
                 (home / target).parent.mkdir(parents=True, exist_ok=True)
                 (home / target).write_text(text)
             env = {'HOME': tmp, 'PATH': os.environ['PATH'], 'GIT_CONFIG_NOSYSTEM': '1'}
-            for url, email in (('git@github.com:Example-Org/a.git', 'me@example.com'),
-                               ('https://github.com/Example-Org/a.git', 'me@example.com'),
-                               ('git@github.com:Other/a.git', 'e@example.com')):
-                repo = home / 'repo'
+            cases = [([], default), (['git@github.com:ryanolson/a.git'], default),
+                     (['git@github.com:NVIDIA-NeMo/a.git'], default),
+                     (['git@github.com:ryanolson/a.git', 'https://github.com/ai-dynamo/a.git'], work),
+                     (['git@gitlab-master.nvidia.com:group/sub/a.git'], work),
+                     (['https://gitlab-master.nvidia.com/group/a.git'], work),
+                     (['ssh://git@gitlab-master.nvidia.com:12051/group/a.git'], work)]
+            for owner, email in (('NVIDIA', work), ('nvidia', work), ('NVIDIA-dev', work), ('nvidia-dev', work),
+                                 ('ai-dynamo', work), ('Open-Sports-Foundation', personal),
+                                 ('open-sports-foundation', personal)):
+                cases += [([url.format(owner)], email) for url in
+                          ('git@github.com:{}/a.git', 'https://github.com/{}/a.git', 'ssh://git@github.com/{}/a.git')]
+            for number, (urls, email) in enumerate(cases):
+                repo = home / str(number)
                 subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=env)
-                subprocess.run(['git', '-C', str(repo), 'config', 'remote.origin.url', url], check=True, env=env)
+                for index, url in enumerate(urls):
+                    subprocess.run(['git', '-C', str(repo), 'config', f'remote.r{index}.url', url], check=True, env=env)
                 got = subprocess.run(['git', '-C', str(repo), 'config', 'user.email'],
                                      capture_output=True, text=True, check=True, env=env).stdout.strip()
-                self.assertEqual(got, email, url)
+                with self.subTest(urls=urls):
+                    self.assertEqual(got, email)
 
     def test_init_defaults_the_vault(self):
         self.assertIn('    vault: "Development"\n', self.init(BASE).stdout)

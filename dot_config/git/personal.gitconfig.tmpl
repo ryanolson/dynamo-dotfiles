@@ -1,5 +1,3 @@
-{{- if dig "personal_git" "email" "" . -}}
-# ~/.gitconfig includes this file in repositories of the owners under `personal_git`.
+# ~/.gitconfig includes this file in the repositories that git_emails.personal selects.
 [user]
-    email = {{ .personal_git.email }}
-{{ end -}}
+    email = {{ .git_emails.personal.email }}

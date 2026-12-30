@@ -16,11 +16,22 @@ email: "your.email@company.com"
 editor: "helix"
 shell: "fish"
 
-# GitHub owners whose repositories use personal_git.email for commits. The name must match
-# the capitalization in the clone URL. Without an email, the rule is not written.
-personal_git:
-  owners:
-    - Open-Sports-Foundation
+# Commit email by project. `email` above is the default for every other repository.
+# One matching remote is enough, so a fork with an NVIDIA upstream uses the work email.
+# `hosts` covers every repository on another Git server.
+git_emails:
+  personal:
+    email: rmolson@gmail.com
+    owners:
+      - Open-Sports-Foundation
+  work:
+    email: rolson@nvidia.com
+    owners:
+      - NVIDIA
+      - NVIDIA-dev
+      - ai-dynamo
+    hosts:
+      - gitlab-master.nvidia.com
 
 # SSH hostname for Cursor deep links (cursor://vscode-remote/ssh-remote+HOST/path)
 # Set per-machine during chezmoi init to match local SSH config entry
