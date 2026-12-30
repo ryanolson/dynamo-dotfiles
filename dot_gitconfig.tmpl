@@ -98,6 +98,17 @@
     helper = !gh auth git-credential
 {{- end }}
 
+{{- with dig "personal_git" nil . }}
+
+# Repositories of these GitHub owners use the personal email instead of the one above.
+{{-   range .owners }}
+[includeIf "hasconfig:remote.*.url:git@github.com:{{ . }}/**"]
+    path = ~/.config/git/personal.gitconfig
+[includeIf "hasconfig:remote.*.url:https://github.com/{{ . }}/**"]
+    path = ~/.config/git/personal.gitconfig
+{{-   end }}
+{{- end }}
+
 # `fleet agent install` writes this file: commit signing through the fleet agent. It comes
 # last so it wins. Git skips a missing include, so machines without the agent are unchanged.
 [include]

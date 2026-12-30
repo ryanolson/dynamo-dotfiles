@@ -70,3 +70,9 @@ data:
   k8s_tbot:
 {{ toYaml . | trim | indent 4 }}
 {{- end }}
+{{- /* A second commit email for some GitHub owners, added by hand on each machine. Init
+       keeps it. See "Commit email by project" in README.md. */}}
+{{- with dig "personal_git" nil . }}
+  personal_git:
+{{ toYaml . | trim | indent 4 }}
+{{- end }}

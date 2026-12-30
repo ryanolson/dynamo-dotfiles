@@ -26,6 +26,33 @@ class ChezmoiConfig(unittest.TestCase):
         # setup-secrets reads this vault; init must not reset a machine's override.
         self.assertIn('    vault: "Corp"\n', self.init(BASE + '    vault: "Corp"\n').stdout)
 
+    def test_init_keeps_the_personal_git_block(self):
+        block = '  personal_git:\n    email: me@example.com\n    owners:\n    - Example-Org\n'
+        self.assertIn(block, self.init(BASE + block).stdout)
+        self.assertNotIn('personal_git', self.init(BASE).stdout)
+
+    def test_the_personal_email_applies_only_to_its_owners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = home / 'chezmoi.yaml'
+            config.write_text(BASE + '  personal_git:\n    email: me@example.com\n    owners: [Example-Org]\n')
+            for source, target in (('dot_gitconfig.tmpl', '.gitconfig'),
+                                   ('dot_config/git/personal.gitconfig.tmpl', '.config/git/personal.gitconfig')):
+                text = subprocess.run(['chezmoi', '--config', str(config), '--source', str(ROOT), 'execute-template'],
+                                      input=(ROOT / source).read_text(), capture_output=True, text=True, check=True).stdout
+                (home / target).parent.mkdir(parents=True, exist_ok=True)
+                (home / target).write_text(text)
+            env = {'HOME': tmp, 'PATH': os.environ['PATH'], 'GIT_CONFIG_NOSYSTEM': '1'}
+            for url, email in (('git@github.com:Example-Org/a.git', 'me@example.com'),
+                               ('https://github.com/Example-Org/a.git', 'me@example.com'),
+                               ('git@github.com:Other/a.git', 'e@example.com')):
+                repo = home / 'repo'
+                subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=env)
+                subprocess.run(['git', '-C', str(repo), 'config', 'remote.origin.url', url], check=True, env=env)
+                got = subprocess.run(['git', '-C', str(repo), 'config', 'user.email'],
+                                     capture_output=True, text=True, check=True, env=env).stdout.strip()
+                self.assertEqual(got, email, url)
+
     def test_init_defaults_the_vault(self):
         self.assertIn('    vault: "Development"\n', self.init(BASE).stdout)
 

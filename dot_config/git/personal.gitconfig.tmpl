@@ -1,0 +1,5 @@
+{{- with dig "personal_git" nil . -}}
+# ~/.gitconfig includes this file in repositories of the owners under `personal_git`.
+[user]
+    email = {{ .email }}
+{{ end -}}
